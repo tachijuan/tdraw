@@ -181,6 +181,14 @@ func Route(from, to Pt, obstacles []Rect, style RouteStyle) []Pt {
 // direction it is travelling in when it reaches `to` (i.e. the direction the
 // connection point at `to` faces). Both must be valid directions.
 func RouteDirs(from, to Pt, fromDir, toDir Dir, obstacles []Rect, style RouteStyle) []Pt {
+	if from == to {
+		return []Pt{from}
+	}
+	// Endpoints one cell apart facing each other: both stubs land on the other
+	// endpoint, and there is nothing to route around.
+	if stub(from, fromDir) == to && stub(to, toDir) == from {
+		return []Pt{from, to}
+	}
 	switch style {
 	case RouteStaircase:
 		return dedupe(routeStaircase(from, to, fromDir, toDir, obstacles))

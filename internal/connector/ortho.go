@@ -171,21 +171,17 @@ func middleCost(path []Pt, obstacles []Rect, bounds Rect) int {
 	return cost
 }
 
-// blockedAlong counts the cells of the axis-aligned segment from a to b that
-// are inside an obstacle or outside the routing band.
+// blockedAlong counts the cells of the segment from a to b that are inside an
+// obstacle or outside the routing band. The segment may be axis-aligned or a
+// single diagonal step; anything else is still walked in straight-line order.
 func blockedAlong(a, b Pt, obstacles []Rect, bounds Rect) int {
 	n := 0
-	dx, dy := sign(b.X-a.X), sign(b.Y-a.Y)
-	x, y := a.X, a.Y
-	for {
-		if blocked(x, y, obstacles, bounds) {
+	sdx, sdy := sign(b.X-a.X), sign(b.Y-a.Y)
+	steps := max(abs(b.X-a.X), abs(b.Y-a.Y))
+	for i := 0; i <= steps; i++ {
+		if blocked(a.X+sdx*i, a.Y+sdy*i, obstacles, bounds) {
 			n++
 		}
-		if x == b.X && y == b.Y {
-			break
-		}
-		x += dx
-		y += dy
 	}
 	return n
 }
