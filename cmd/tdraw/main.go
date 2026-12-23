@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/juan/tdraw/internal/canvas"
+	"github.com/juan/tdraw/internal/fileio"
 	"github.com/juan/tdraw/internal/model"
 	"github.com/juan/tdraw/internal/render"
 	"github.com/juan/tdraw/internal/tools"
@@ -155,6 +156,36 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "shift+right":
 		m.cv.Scroll(m.cv.ViewportW, 0)
+		return m, nil
+	case "ctrl+s":
+		// Save document
+		path := fileio.EnsureTdrawExtension("drawing.tdraw")
+		if err := fileio.Save(path, m.doc); err != nil {
+			m.err = fmt.Sprintf("Save failed: %v", err)
+		} else {
+			m.err = fmt.Sprintf("Saved to %s", path)
+		}
+		return m, nil
+	case "ctrl+o":
+		// Load document (simplified - loads from fixed path)
+		path := "drawing.tdraw"
+		doc, err := fileio.Load(path)
+		if err != nil {
+			m.err = fmt.Sprintf("Load failed: %v", err)
+		} else {
+			m.doc = doc
+			m.cv = canvas.NewCanvas(doc, 200, 100)
+			m.err = fmt.Sprintf("Loaded %s", path)
+		}
+		return m, nil
+	case "ctrl+e":
+		// Export to text
+		path := "drawing.txt"
+		if err := fileio.ExportText(path, m.doc, 80, 24); err != nil {
+			m.err = fmt.Sprintf("Export failed: %v", err)
+		} else {
+			m.err = fmt.Sprintf("Exported to %s", path)
+		}
 		return m, nil
 	}
 

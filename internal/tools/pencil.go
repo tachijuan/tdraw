@@ -81,7 +81,15 @@ func (t *PencilTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		}
 		t.drawing = true
 		t.lastX, t.lastY = evt.X, evt.Y
-		t.strokeTo(evt.X, evt.Y)
+		if t.cv == nil {
+			t.err = "pencil has no canvas"
+			t.drawing = false
+			return nil
+		}
+		t.err = ""
+		// Paint the point under the pointer straight away so a click leaves a
+		// dot and a drag has visible feedback before the first motion event.
+		t.writeCell(evt.X, evt.Y)
 	case MouseMove:
 		if !t.drawing {
 			return nil
@@ -124,7 +132,8 @@ func (t *PencilTool) strokeTo(x, y int) {
 	t.lastX, t.lastY = x, y
 }
 
-// writeCell draws a single cell at (x, y) and increments the counter.
+// writeCell draws a single cell at (x, y) and increments the counter. It is
+// used for the initial press, where no line from a previous position is wanted.
 func (t *PencilTool) writeCell(x, y int) {
 	if t.write(x, y) {
 		t.cellsDrawn++

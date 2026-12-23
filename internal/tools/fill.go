@@ -109,10 +109,11 @@ func (t *FillTool) Fill(x, y int) int {
 		return 0
 	}
 
-	target := cellRune(cv, x, y)
+	seed, hadSeed := cv.GetCell(x, y)
+	target := cellRuneOf(seed, hadSeed)
 	char := t.drawChar()
 	fg, bg := t.fg, t.bg
-	if char == target && fg == fgOf(cv, x, y) && bg == bgOf(cv, x, y) {
+	if char == target && (!hadSeed || (seed.FGColor == fg && seed.BGColor == bg)) {
 		// The region already holds exactly what would be painted.
 		t.err = ""
 		return 0
@@ -173,20 +174,14 @@ func (t *FillTool) Fill(x, y int) int {
 // rune as a space.
 func cellRune(cv *canvas.Canvas, x, y int) rune {
 	cd, ok := cv.GetCell(x, y)
+	return cellRuneOf(cd, ok)
+}
+
+// cellRuneOf applies the same "unset means space" rule to an already fetched
+// cell.
+func cellRuneOf(cd canvas.CellData, ok bool) rune {
 	if !ok || cd.Rune == 0 {
 		return ' '
 	}
 	return cd.Rune
-}
-
-// fgOf returns the foreground color stored at (x, y), or "".
-func fgOf(cv *canvas.Canvas, x, y int) string {
-	cd, _ := cv.GetCell(x, y)
-	return cd.FGColor
-}
-
-// bgOf returns the background color stored at (x, y), or "".
-func bgOf(cv *canvas.Canvas, x, y int) string {
-	cd, _ := cv.GetCell(x, y)
-	return cd.BGColor
 }
