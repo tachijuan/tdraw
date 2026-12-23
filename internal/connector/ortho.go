@@ -25,21 +25,54 @@ const (
 // bends through a channel lane next to an obstacle) is scored and the cheapest
 // candidate is used. The search is exhaustive over a small candidate set, so it
 // always returns a path even when every candidate is blocked.
+//
+// Each endpoint also gets a "turn at the endpoint" anchor. That variant wins
+// when the cell in front of a connection point belongs to another shape, which
+// is what happens to two boxes placed against each other: the connector then
+// leaves the shape and immediately turns to go around the neighbour.
 func routeOrthogonal(from, to Pt, fromDir, toDir Dir, obstacles []Rect) []Pt {
 	if from == to {
 		return []Pt{from}
 	}
 	bounds := routingBounds(from, to, obstacles)
 
-	// Leave both endpoints along their exit direction.
-	a := stub(from, fromDir)
-	b := stub(to, toDir)
+	type candidate struct {
+		a, b   Pt
+		middle []Pt
+		cost   int
+	}
+	var best *candidate
+	for _, a := range []Pt{stub(from, fromDir), from} {
+		for _, b := range []Pt{stub(to, toDir), to} {
+			middle := bestMiddle(a, b, obstacles, bounds)
+			path := make([]Pt, 0, len(middle)+3)
+			path = append(path, from)
+			if a != from {
+				path = append(path, a)
+			}
+			path = append(path, middle...)
+			if b != to {
+				path = append(path, b)
+			}
+			path = append(path, to)
+			c := pathCost(path, obstacles, bounds)
+			// Ties keep the first candidate, which is the one that leaves both
+			// endpoints along their exit direction.
+			if best == nil || c < best.cost {
+				best = &candidate{a: a, b: b, middle: middle, cost: c}
+			}
+		}
+	}
 
-	middle := bestMiddle(a, b, obstacles, bounds)
-
-	path := make([]Pt, 0, len(middle)+3)
-	path = append(path, from, a)
-	path = append(path, middle...)
+	path := make([]Pt, 0, len(best.middle)+3)
+	path = append(path, from)
+	if best.a != from {
+		path = append(path, best.a)
+	}
+	path = append(path, best.middle...)
+	if best.b != to {
+		path = append(path, best.b)
+	}
 	path = append(path, to)
 	return path
 }
@@ -62,12 +95,12 @@ func bestMiddle(a, b Pt, obstacles []Rect, bounds Rect) []Pt {
 	return best
 }
 
-// costFrom scores a candidate that starts at a and ends at b.
+// costFrom scores a candidate that starts at a.
 func costFrom(a Pt, cand []Pt, obstacles []Rect, bounds Rect) int {
 	path := make([]Pt, 0, len(cand)+1)
 	path = append(path, a)
 	path = append(path, cand...)
-	return middleCost(path, obstacles, bounds)
+	return pathCost(path, obstacles, bounds)
 }
 
 // middleCandidates enumerates the shapes the middle of a route can take.
@@ -144,10 +177,10 @@ func laneY(a, b Pt, obstacles []Rect, bounds Rect) []int {
 	return cands
 }
 
-// middleCost scores a candidate path. Lower is better: a path is penalised for
-// every cell it travels, every bend it makes and every cell it spends inside an
-// obstacle or outside the routing band.
-func middleCost(path []Pt, obstacles []Rect, bounds Rect) int {
+// pathCost scores a path. Lower is better: a path is penalised for every cell
+// it travels, every bend it makes and every cell it spends inside an obstacle
+// or outside the routing band.
+func pathCost(path []Pt, obstacles []Rect, bounds Rect) int {
 	cost := 0
 	prev := DirUp
 	havePrev := false

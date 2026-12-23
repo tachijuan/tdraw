@@ -293,7 +293,8 @@ func nearestConnectionPoint(doc *model.Document, x, y int) (string, int, bool) {
 	bestZ := 0
 	for i := range doc.Shapes {
 		s := &doc.Shapes[i]
-		if len(s.Connections) == 0 {
+		// Hidden shapes have no visible connection points to grab.
+		if s.Hidden || len(s.Connections) == 0 {
 			continue
 		}
 		for j := range s.Connections {

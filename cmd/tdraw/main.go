@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/juan/tdraw/internal/canvas"
 	"github.com/juan/tdraw/internal/fileio"
+	"github.com/juan/tdraw/internal/history"
 	"github.com/juan/tdraw/internal/model"
 	"github.com/juan/tdraw/internal/render"
 	"github.com/juan/tdraw/internal/tools"
@@ -43,6 +44,7 @@ type appModel struct {
 	pencil   *tools.PencilTool
 	eraser   *tools.EraserTool
 	fill     *tools.FillTool
+	history  *history.History
 
 	winW, winH     int
 	mouseX, mouseY int
@@ -64,6 +66,7 @@ func initialModel() *appModel {
 		pencil:   tools.NewPencilTool(),
 		eraser:   tools.NewEraserTool(),
 		fill:     tools.NewFillTool(),
+		history:  history.New(100),
 	}
 	m.tm = tools.NewToolManager(m.sel, m.rect, m.text, m.pencil, m.eraser, m.fill)
 	m.cv = canvas.NewCanvas(doc, doc.Width, doc.Height)
@@ -185,6 +188,22 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 			m.err = fmt.Sprintf("Export failed: %v", err)
 		} else {
 			m.err = fmt.Sprintf("Exported to %s", path)
+		}
+		return m, nil
+	case "ctrl+z":
+		// Undo
+		if m.history.Undo(m.doc) {
+			m.err = "Undo"
+		} else {
+			m.err = "Nothing to undo"
+		}
+		return m, nil
+	case "ctrl+y":
+		// Redo
+		if m.history.Redo(m.doc) {
+			m.err = "Redo"
+		} else {
+			m.err = "Nothing to redo"
 		}
 		return m, nil
 	}

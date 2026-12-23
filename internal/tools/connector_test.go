@@ -442,8 +442,8 @@ func TestConnectorToolPreviewIgnoresHiddenShapes(t *testing.T) {
 		t.Fatal("a visible shape should still be connectable")
 	}
 	ct.HandleMouse(release(10, 1), doc)
-	if len(doc.Connectors) != 1 {
-		t.Fatalf("got %d connectors, want 1 (hidden shapes still connect)", len(doc.Connectors))
+	if len(doc.Connectors) != 0 {
+		t.Errorf("got %d connectors, want 0 (a hidden shape has no visible points)", len(doc.Connectors))
 	}
 }
 
