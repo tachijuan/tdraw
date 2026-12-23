@@ -25,8 +25,13 @@ var (
 	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 )
 
-// headerRows is the number of screen rows above the canvas (the tool bar).
+// headerRows is the default number of screen rows above the canvas (the tool
+// bar). The real height is m.headerH, which grows when the tool bar wraps on
+// narrow terminals.
 const headerRows = 1
+
+// toolBarGap separates tool labels in the tool bar.
+const toolBarGap = "  "
 
 // Colors of the inverted text-editing caret cell.
 const (
@@ -55,6 +60,14 @@ type appModel struct {
 
 	winW, winH     int
 	mouseX, mouseY int
+	headerH        int // actual tool bar height in rows (>= headerRows)
+
+	// Figlet text entry: a click with the figlet tool places the banner anchor,
+	// typed keys fill figletBuf, Enter converts it to a banner shape.
+	figletPending bool
+	figletBuf     string
+	figletX       int
+	figletY       int
 
 	err      string
 	quitting bool
@@ -96,7 +109,11 @@ func initialModel() *appModel {
 
 // canvasSize returns the terminal area used by the drawing canvas.
 func (m *appModel) canvasSize() (w, h int) {
-	w, h = m.winW, m.winH-headerRows-1
+	hdr := m.headerH
+	if hdr < headerRows {
+		hdr = headerRows
+	}
+	w, h = m.winW, m.winH-hdr-1
 	if w < 1 {
 		w = 1
 	}
@@ -140,6 +157,12 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		m.text.HandleKey(key, m.doc)
 		m.err = ""
 		return m, nil
+	}
+
+	// While a figlet banner is being composed every key belongs to the
+	// composer: letters type the banner text, Enter generates it.
+	if m.figletPending {
+		return m.handleFigletKey(key)
 	}
 
 	switch key {
@@ -239,9 +262,63 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// handleFigletKey processes keys while a figlet banner is being composed.
+// Printable keys append to the buffer, backspace deletes, Enter generates the
+// banner, Escape cancels, and Tab cycles the font.
+func (m *appModel) handleFigletKey(key string) (tea.Model, tea.Cmd) {
+	ft, ok := m.tm.Active().(*tools.FigletTool)
+	if !ok {
+		m.figletPending = false
+		return m, nil
+	}
+	switch key {
+	case "ctrl+c":
+		m.figletPending = false
+		m.quitting = true
+		return m, tea.Quit
+	case "enter":
+		if m.figletBuf != "" {
+			m.figlet.GenerateAt(m.figletBuf, m.figletX, m.figletY, m.doc)
+			m.cv.EnsureSize()
+			m.err = fmt.Sprintf("Generated %q banner (font: %s)", m.figletBuf, ft.FontName())
+		} else {
+			m.err = "Figlet: nothing to generate"
+		}
+		m.figletPending = false
+		m.figletBuf = ""
+		return m, nil
+	case "escape", "esc":
+		m.figletPending = false
+		m.figletBuf = ""
+		m.err = "Figlet cancelled"
+		return m, nil
+	case "backspace":
+		if n := len([]rune(m.figletBuf)); n > 0 {
+			r := []rune(m.figletBuf)
+			m.figletBuf = string(r[:n-1])
+		}
+		return m, nil
+	case "tab":
+		ft.CycleFont()
+		m.err = fmt.Sprintf("Figlet font: %s (type text, Enter to generate)", ft.FontName())
+		return m, nil
+	default:
+		// Any single-rune key types into the banner text.
+		if r := []rune(key); len(r) == 1 && r[0] >= 0x20 {
+			m.figletBuf += string(r)
+			m.err = fmt.Sprintf("Figlet: %q (font: %s, Enter to generate)", m.figletBuf, ft.FontName())
+		}
+		return m, nil
+	}
+}
+
 func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// Terminal coordinates -> canvas-local coordinates -> world coordinates.
-	sx, sy := msg.X, msg.Y-headerRows
+	hdr := m.headerH
+	if hdr < headerRows {
+		hdr = headerRows
+	}
+	sx, sy := msg.X, msg.Y-hdr
 	if sx < 0 || sy < 0 {
 		return m, nil
 	}
@@ -280,6 +357,20 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if active == nil {
 		return m, nil
 	}
+
+	// The figlet tool takes a click as "place the banner here", then keys type
+	// the text (see handleFigletKey).
+	if ft, ok := active.(*tools.FigletTool); ok {
+		if evt.Type == tools.MousePress && evt.Button == 0 {
+			m.figletBuf = ""
+			m.figletX, m.figletY = wx, wy
+			m.figletPending = true
+			m.err = fmt.Sprintf("Figlet at (%d,%d): type text, Enter to generate, Esc to cancel (font: %s, Tab to cycle)",
+				wx, wy, ft.FontName())
+		}
+		return m, nil
+	}
+
 	stroking := m.pencil.IsDrawing() || m.eraser.IsDrawing()
 	active.HandleMouse(evt, m.doc)
 
@@ -358,6 +449,11 @@ func (m *appModel) View() string {
 		return "Terminal too small.\n"
 	}
 
+	// Build the tool bar first: its wrapped height determines the canvas size,
+	// so mouse coordinates and the viewport stay aligned on narrow terminals.
+	lines := m.toolBarLines()
+	m.headerH = len(lines)
+
 	cw, ch := m.canvasSize()
 
 	// Draw the document into a buffer covering the visible viewport. The
@@ -366,6 +462,7 @@ func (m *appModel) View() string {
 	m.renderer.RenderCanvasFreehand(buf, m.cv)
 	shifted := viewportShifted(m.doc, m.cv.ViewportX, m.cv.ViewportY)
 	m.renderer.RenderDocument(buf, shifted, m.selectedID())
+	m.paintSelectionHandles(buf, shifted)
 	// Grabbable connection points are marked under the connectors, so a line
 	// and its arrowhead are never hidden by a point marker.
 	m.paintConnectionPointHints(buf, shifted)
@@ -381,8 +478,10 @@ func (m *appModel) View() string {
 	m.paintTextCursor(buf)
 
 	var sb strings.Builder
-	sb.WriteString(m.toolBar())
-	sb.WriteByte('\n')
+	for _, l := range lines {
+		sb.WriteString(l)
+		sb.WriteByte('\n')
+	}
 	sb.WriteString(buf.Render())
 	sb.WriteString(m.statusBar(cw))
 
@@ -402,6 +501,19 @@ func (m *appModel) selectedID() string {
 		return s.ID
 	}
 	return ""
+}
+
+// paintSelectionHandles marks the resize handle (bottom-right corner) of the
+// selected shape so it is visible and grabbable with the select tool.
+func (m *appModel) paintSelectionHandles(buf *render.CellBuffer, shifted *model.Document) {
+	for i := range shifted.Shapes {
+		s := &shifted.Shapes[i]
+		if s.ID != m.selectedID() || s.Hidden {
+			continue
+		}
+		hx, hy := s.X+s.Width-1, s.Y+s.Height-1
+		buf.Set(hx, hy, render.Cell{Rune: '◆', FGColor: render.ColorSelectionHandle})
+	}
 }
 
 // paintConnectionPointHints marks the connection points of every visible shape
@@ -475,18 +587,58 @@ func viewportShifted(doc *model.Document, vx, vy int) *model.Document {
 	return d
 }
 
-func (m *appModel) toolBar() string {
-	parts := make([]string, 0, len(m.tm.Tools())+2)
-	parts = append(parts, titleStyle.Render("tdraw"))
+// toolBarLines builds the tool bar, wrapping it across as many terminal rows
+// as the labels need so every tool stays visible on narrow terminals. The
+// number of lines is the header height: canvasSize and handleMouse rely on it.
+func (m *appModel) toolBarLines() []string {
+	width := m.winW
+	if width < 20 {
+		width = 20
+	}
+
+	type segment struct {
+		text string
+		w    int
+	}
+	segs := make([]segment, 0, len(m.tm.Tools())+1)
+	segs = append(segs, segment{text: titleStyle.Render("tdraw"), w: lipgloss.Width(titleStyle.Render("tdraw"))})
 	for _, t := range m.tm.Tools() {
 		label := fmt.Sprintf("%s:%s", t.Key(), t.Name())
+		var s segment
 		if m.tm.Active() != nil && t.Key() == m.tm.Active().Key() {
-			parts = append(parts, activeStyle.Render("["+label+"]"))
-			continue
+			s.text = activeStyle.Render("[" + label + "]")
+		} else {
+			s.text = dimStyle.Render(label)
 		}
-		parts = append(parts, dimStyle.Render(label))
+		s.w = lipgloss.Width(s.text)
+		segs = append(segs, s)
 	}
-	return " " + strings.Join(parts, "  ")
+
+	gapW := lipgloss.Width(toolBarGap)
+	var lines []string
+	var cur strings.Builder
+	curW := 1 // leading space
+	for i, s := range segs {
+		if i > 0 {
+			if curW+gapW+s.w > width {
+				lines = append(lines, cur.String())
+				cur.Reset()
+				curW = 0
+			} else {
+				cur.WriteString(toolBarGap)
+				curW += gapW
+			}
+		}
+		cur.WriteString(s.text)
+		curW += s.w
+	}
+	if curW > 0 {
+		lines = append(lines, cur.String())
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "")
+	}
+	return lines
 }
 
 func (m *appModel) statusBar(cw int) string {

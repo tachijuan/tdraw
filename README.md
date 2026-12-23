@@ -45,10 +45,16 @@ A powerful terminal-based ASCII drawing application inspired by Monodraw, built 
 - Border toggle
 
 ### Organization
-- Groups - combine shapes for unified movement
+- Groups - combine shapes for unified movement (Shift+G / Shift+U)
 - Alignment guides - snap to edges and centers
-- Focus mode - hide non-selected shapes
+- Focus mode - hide non-selected shapes (Shift+F)
 - Multi-select with shift-click or drag
+
+### Resizing
+- Select a shape with the Select tool (v)
+- A ◆ resize handle appears at the shape's bottom-right corner
+- Drag the handle to resize (minimum 2x2)
+- Arrow keys nudge the selected shape
 
 ### File Operations
 - Save/Load in .tdraw JSON format (preserves all object properties)
@@ -144,6 +150,9 @@ go test ./...
 - `Ctrl+Y` - Redo
 - `Delete` - Delete selected
 - `Escape` - Cancel/Deselect
+- `Shift+G` - Group selected shapes
+- `Shift+U` - Ungroup
+- `Shift+F` - Focus mode (hide non-selected shapes)
 
 ### Tool-Specific
 - `[` / `]` - Cycle pencil character
@@ -151,6 +160,15 @@ go test ./...
 - `d` - Cycle connector style (when connector tool active)
 - `s` - Switch connector router (when connector tool active)
 - `a` - Toggle arrow heads (when connector tool active)
+- `b` - Cycle rectangle border style
+- `h` - Toggle rectangle shadow
+- `Tab` - Cycle figlet font
+
+### Figlet Tool
+1. Press `g` to activate
+2. Click where you want the banner
+3. Type your text (status bar shows what you've typed)
+4. Press Enter to generate the banner, Escape to cancel
 
 ### General
 - `?` - Toggle help overlay

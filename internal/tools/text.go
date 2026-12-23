@@ -288,6 +288,10 @@ func (t *TextTool) backspace(doc *model.Document) {
 	s.Content = joined
 	t.state.Cursor = model.TextCursor{Line: line - 1, Col: col}
 	t.reflow(doc, s)
+	// Removing a line shrinks the box: the extra row the newline added must go
+	// away with it (FR-TEXT-04 keeps the box fitted to its content).
+	s.ShrinkToFitText()
+	doc.Dirty = true
 }
 
 func (t *TextTool) deleteForward(doc *model.Document) {
@@ -312,6 +316,9 @@ func (t *TextTool) deleteForward(doc *model.Document) {
 	s.Content[line] = cur + s.Content[line+1]
 	s.Content = append(s.Content[:line+1], s.Content[line+2:]...)
 	t.reflow(doc, s)
+	// Joining lines shrinks the box, same as backspace at line start.
+	s.ShrinkToFitText()
+	doc.Dirty = true
 }
 
 func (t *TextTool) deleteWordBackward(doc *model.Document) {

@@ -169,6 +169,22 @@ func (s *Shape) syncConnectionOffsets(oldW, oldH int) {
 	}
 }
 
+// ResizeTo changes the shape's size, keeping default connection points on the
+// edges. User-placed custom connection points are left untouched.
+func (s *Shape) ResizeTo(w, h int) {
+	if w < 0 {
+		w = 0
+	}
+	if h < 0 {
+		h = 0
+	}
+	oldW, oldH := s.Width, s.Height
+	s.Width, s.Height = w, h
+	if w != oldW || h != oldH {
+		s.syncConnectionOffsets(oldW, oldH)
+	}
+}
+
 // SetContent replaces the shape's text content and normalises it. A nil or
 // empty slice becomes a single empty line so text boxes are never zero-height.
 func (s *Shape) SetContent(lines []string) {

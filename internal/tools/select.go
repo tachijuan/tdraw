@@ -4,7 +4,11 @@ import (
 	"github.com/juan/tdraw/internal/model"
 )
 
-// SelectTool selects, moves, groups, and deletes shapes.
+// MinResizeSize is the smallest a shape may be resized to. Two cells is the
+// minimum that still draws four distinct border corners.
+const MinResizeSize = 2
+
+// SelectTool selects, moves, resizes, groups, and deletes shapes.
 type SelectTool struct {
 	doc         *model.Document
 	selectedIDs []string // ordered list of selected shape IDs
@@ -21,6 +25,14 @@ type SelectTool struct {
 	selStartY   int
 	selEndX     int
 	selEndY     int
+
+	// resize drag state (bottom-right corner handle)
+	resizing      bool
+	resizeID      string
+	resizeStartX  int
+	resizeStartY  int
+	resizeStartW  int
+	resizeStartH  int
 }
 
 // NewSelectTool creates a select tool.
@@ -59,9 +71,9 @@ func (t *SelectTool) HandleKey(key string, doc *model.Document) Tool {
 		t.deleteSelected()
 	case "escape":
 		t.selectedIDs = nil
-	case "g":
+	case "shift+g":
 		t.groupSelected(doc)
-	case "u":
+	case "shift+u":
 		t.ungroupSelected(doc)
 	case "f", "shift+f":
 		t.toggleFocusMode(doc)
@@ -88,6 +100,7 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		t.dragging = false
 		t.moved = false
 		t.selecting = false
+		t.resizing = false
 
 		// Shift-click: toggle shape in selection
 		if isShiftClick(evt) {
@@ -95,6 +108,16 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 			if s != nil {
 				t.toggleSelected(s.ID)
 			}
+			return nil
+		}
+
+		// A click on the resize handle of the selected shape resizes instead of
+		// moving. The handle is drawn at the bottom-right corner.
+		if s := t.Selected(doc); s != nil && onResizeHandle(s, evt.X, evt.Y) {
+			t.resizing = true
+			t.resizeID = s.ID
+			t.resizeStartX, t.resizeStartY = evt.X, evt.Y
+			t.resizeStartW, t.resizeStartH = s.Width, s.Height
 			return nil
 		}
 
@@ -120,6 +143,25 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 			t.selEndX, t.selEndY = evt.X, evt.Y
 			return nil
 		}
+		if t.resizing && doc != nil {
+			s := doc.GetShape(t.resizeID)
+			if s == nil {
+				t.resizing = false
+				return nil
+			}
+			w := t.resizeStartW + (evt.X - t.resizeStartX)
+			h := t.resizeStartH + (evt.Y - t.resizeStartY)
+			if w < MinResizeSize {
+				w = MinResizeSize
+			}
+			if h < MinResizeSize {
+				h = MinResizeSize
+			}
+			s.ResizeTo(w, h)
+			doc.Dirty = true
+			t.moved = true
+			return nil
+		}
 		if !t.dragging || len(t.selectedIDs) == 0 || doc == nil {
 			return nil
 		}
@@ -140,6 +182,7 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		}
 		t.dragging = false
 		t.selecting = false
+		t.resizing = false
 	}
 	return nil
 }
@@ -177,6 +220,9 @@ func (t *SelectTool) Selected(doc *model.Document) *model.Shape {
 
 // IsDragging reports whether a shape is currently being dragged.
 func (t *SelectTool) IsDragging() bool { return t.dragging }
+
+// IsResizing reports whether the selected shape is being resized.
+func (t *SelectTool) IsResizing() bool { return t.resizing }
 
 // IsSelecting reports whether a drag-select rectangle is in progress.
 func (t *SelectTool) IsSelecting() bool { return t.selecting }
@@ -314,6 +360,15 @@ func isShiftClick(evt MouseEvent) bool {
 	// The MouseEvent doesn't carry modifier info yet; this is a placeholder.
 	// In the real integration, main.go will set a field or use a different event type.
 	return false
+}
+
+// onResizeHandle reports whether (x, y) is on the resize handle of s: the
+// bottom-right corner cell, with a one-cell tolerance outside the shape so the
+// handle is easy to grab.
+func onResizeHandle(s *model.Shape, x, y int) bool {
+	cx := s.X + s.Width - 1
+	cy := s.Y + s.Height - 1
+	return x >= cx && x <= cx+1 && y >= cy && y <= cy+1
 }
 
 // HitTest returns the topmost shape containing the point, or nil.
