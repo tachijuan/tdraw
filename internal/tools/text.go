@@ -206,6 +206,8 @@ func (t *TextTool) insert(doc *model.Document, text string) {
 	if s == nil {
 		return
 	}
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
 	lines := strings.Split(strings.ReplaceAll(text, "\t", "    "), "\n")
 	for i, part := range lines {
 		if i > 0 {
@@ -275,11 +277,15 @@ func (t *TextTool) backspace(doc *model.Document) {
 		}
 		return
 	}
-	// Join with the end of the previous line.
+	// Join this line onto the end of the previous one. A fresh slice is used
+	// because appending in place would overwrite the joined line first.
 	prev := s.Content[line-1]
 	col = utf8.RuneCountInString(prev)
-	s.Content[line-1] = prev + s.Content[line]
-	s.Content = append(s.Content[:line-1], s.Content[line:]...)
+	joined := make([]string, 0, len(s.Content)-1)
+	joined = append(joined, s.Content[:line-1]...)
+	joined = append(joined, prev+s.Content[line])
+	joined = append(joined, s.Content[line+1:]...)
+	s.Content = joined
 	t.state.Cursor = model.TextCursor{Line: line - 1, Col: col}
 	t.reflow(doc, s)
 }
@@ -317,7 +323,7 @@ func (t *TextTool) deleteWordBackward(doc *model.Document) {
 	cur := s.Content[line]
 	col := clamp(t.state.Cursor.Col, 0, utf8.RuneCountInString(cur))
 	if col == 0 {
-		t.backspace(doc)
+		// Nothing to the left on this line: leave line joining to backspace.
 		return
 	}
 	runes := []rune(cur)

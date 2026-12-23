@@ -139,13 +139,15 @@ func TestTextToolBackspace(t *testing.T) {
 	// Backspacing at the start of the second line joins the lines.
 	tt.HandleKey("enter", doc)
 	typeText(tt, doc, "z")
+	tt.HandleKey("left", doc)
 	tt.HandleKey("backspace", doc)
 	s := tt.Shape(doc)
 	if len(s.Content) != 1 || s.Content[0] != "abz" {
 		t.Errorf("after joining lines = %q, want abz", s.Content)
 	}
-	if got := tt.Cursor(); got.Line != 0 || got.Col != 3 {
-		t.Errorf("cursor = %+v, want (0,3)", got)
+	// The caret stays at the join point, just before the "z".
+	if got := tt.Cursor(); got.Line != 0 || got.Col != 2 {
+		t.Errorf("cursor = %+v, want (0,2)", got)
 	}
 }
 
@@ -156,21 +158,37 @@ func TestTextToolDeleteForward(t *testing.T) {
 	typeText(tt, doc, "abcd")
 
 	tt.HandleKey("home", doc)
-	tt.HandleKey("right", doc)
+	tt.HandleKey("right", doc) // the caret now sits over the "b"
 	tt.HandleKey("delete", doc)
-	if got := tt.Shape(doc).Content[0]; got != "bcd" {
-		t.Errorf("after delete = %q, want bcd", got)
+	if got := tt.Shape(doc).Content[0]; got != "acd" {
+		t.Errorf("after delete = %q, want acd", got)
 	}
 
-	// Deleting at the end of a line joins the next line onto it.
-	typeText(tt, doc, "")
+}
+
+func TestTextToolDeleteJoinsLines(t *testing.T) {
+	doc := newDoc()
+	tt := NewTextTool()
+	tt.HandleMouse(MouseEvent{Type: MousePress, X: 0, Y: 0, Button: 0}, doc)
+	typeText(tt, doc, "ab")
 	tt.HandleKey("enter", doc)
-	typeText(tt, doc, "ef")
-	tt.HandleKey("home", doc)
+	typeText(tt, doc, "cd")
+
+	if s := tt.Shape(doc); len(s.Content) != 2 {
+		t.Fatalf("content = %q, want two lines", s.Content)
+	}
+
+	// Deleting the last character of the first line pulls the next one up.
+	tt.HandleKey("up", doc)
+	tt.HandleKey("end", doc)
 	tt.HandleKey("delete", doc)
+
 	s := tt.Shape(doc)
-	if len(s.Content) != 1 || s.Content[0] != "acdef" {
-		t.Errorf("after joining = %q, want acdef", s.Content)
+	if len(s.Content) != 1 || s.Content[0] != "abcd" {
+		t.Errorf("after joining = %q, want [abcd]", s.Content)
+	}
+	if got := tt.Cursor(); got.Line != 0 || got.Col != 2 {
+		t.Errorf("cursor = %+v, want (0,2)", got)
 	}
 }
 

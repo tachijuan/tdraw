@@ -39,6 +39,9 @@ type appModel struct {
 	rect     *tools.RectTool
 	sel      *tools.SelectTool
 	text     *tools.TextTool
+	pencil   *tools.PencilTool
+	eraser   *tools.EraserTool
+	fill     *tools.FillTool
 
 	winW, winH     int
 	mouseX, mouseY int
@@ -57,9 +60,19 @@ func initialModel() *appModel {
 		sel:      tools.NewSelectTool(),
 		rect:     tools.NewRectTool(),
 		text:     tools.NewTextTool(),
+		pencil:   tools.NewPencilTool(),
+		eraser:   tools.NewEraserTool(),
+		fill:     tools.NewFillTool(),
 	}
-	m.tm = tools.NewToolManager(m.sel, m.rect, m.text)
+	m.tm = tools.NewToolManager(m.sel, m.rect, m.text, m.pencil, m.eraser, m.fill)
 	m.cv = canvas.NewCanvas(doc, doc.Width, doc.Height)
+	// The freehand tools write into the canvas's cell layer, which the Tool
+	// interface does not carry, so bind them to it explicitly.
+	for _, t := range []interface {
+		SetCanvas(*canvas.Canvas)
+	}{m.pencil, m.eraser, m.fill} {
+		t.SetCanvas(m.cv)
+	}
 	m.tm.SetActive(m.sel.Key(), doc)
 	return m
 }
@@ -200,19 +213,52 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if active == nil {
 		return m, nil
 	}
+	stroking := m.pencil.IsDrawing() || m.eraser.IsDrawing()
 	active.HandleMouse(evt, m.doc)
+
+	switch evt.Type {
+	case tools.MousePress, tools.MouseRelease:
+		// Surface a tool complaint (a fill off the edge of the canvas, a
+		// missing canvas) instead of silently doing nothing.
+		if e := m.activeToolError(); e != "" {
+			m.err = e
+		}
+	}
+
+	if evt.Type != tools.MouseRelease {
+		return m, nil
+	}
+
+	// A freehand stroke can reach outside the canvas; grow the canvas so the
+	// cells stay scrollable to.
+	if stroking {
+		m.cv.EnsureSize()
+		return m, nil
+	}
 
 	// A drag finished with the rectangle tool hands the new shape over to the
 	// select tool so it can be moved right away.
-	if evt.Type == tools.MouseRelease {
-		if s := m.rect.TakeCreated(); s != nil {
-			// Make sure the new shape is inside the scrollable canvas.
-			m.cv.EnsureSize()
-			m.tm.SetActive(m.sel.Key(), m.doc)
-			m.sel.SetSelected(s.ID)
-		}
+	if s := m.rect.TakeCreated(); s != nil {
+		// Make sure the new shape is inside the scrollable canvas.
+		m.cv.EnsureSize()
+		m.tm.SetActive(m.sel.Key(), m.doc)
+		m.sel.SetSelected(s.ID)
 	}
 	return m, nil
+}
+
+// activeToolError returns the error message of the active tool, if any.
+func (m *appModel) activeToolError() string {
+	active := m.tm.Active()
+	switch t := active.(type) {
+	case *tools.PencilTool:
+		return t.LastError()
+	case *tools.EraserTool:
+		return t.LastError()
+	case *tools.FillTool:
+		return t.LastError()
+	}
+	return ""
 }
 
 // wheelStep returns the number of cells a mouse wheel notch scrolls: roughly a
@@ -245,9 +291,10 @@ func (m *appModel) View() string {
 
 	cw, ch := m.canvasSize()
 
-	// Draw the document into a buffer covering the visible viewport.
+	// Draw the document into a buffer covering the visible viewport. The
+	// freehand layer goes in first so shapes composite on top of it.
 	buf := render.NewCellBuffer(cw, ch)
-	paintFreehand(m.cv, buf)
+	m.renderer.RenderCanvasFreehand(buf, m.cv)
 	m.renderer.RenderDocument(buf, viewportShifted(m.doc, m.cv.ViewportX, m.cv.ViewportY), m.selectedID())
 	if p := m.rect.Preview(); p != nil {
 		preview := p.Clone()
@@ -295,16 +342,6 @@ func (m *appModel) paintTextCursor(buf *render.CellBuffer) {
 	buf.Set(x, y, cell)
 }
 
-// paintFreehand draws the canvas freehand layer into buf using screen
-// coordinates. Cells outside the buffer are dropped by CellBuffer.Set, so no
-// clipping is needed here.
-func paintFreehand(cv *canvas.Canvas, buf *render.CellBuffer) {
-	for p, cd := range cv.Cells {
-		sx, sy := cv.WorldToScreen(p.X, p.Y)
-		buf.Set(sx, sy, render.Cell{Rune: cd.Rune, FGColor: cd.FGColor, BGColor: cd.BGColor})
-	}
-}
-
 // viewportShifted returns a copy of the document translated so that the
 // viewport origin lands on (0,0).
 func viewportShifted(doc *model.Document, vx, vy int) *model.Document {
@@ -342,7 +379,21 @@ func (m *appModel) statusBar(cw int) string {
 	if m.rect.IsDrawing() {
 		extra += fmt.Sprintf(" | border: %s", m.rect.BorderStyle())
 	}
-	hint := "r rect, v select, del delete, arrows scroll, q quit"
+	if n := m.cv.CellCount(); n > 0 {
+		extra += fmt.Sprintf(" | cells:%d", n)
+	}
+	switch t := m.tm.Active().(type) {
+	case *tools.PencilTool:
+		char, _, _ := t.Style()
+		extra += fmt.Sprintf(" | draw %q [/] to change char", char)
+	case *tools.EraserTool:
+		extra += fmt.Sprintf(" | erased %d cells", t.CellsErased())
+	case *tools.FillTool:
+		char, _, _ := t.Style()
+		extra += fmt.Sprintf(" | fill %q", char)
+	}
+
+	hint := "r rect, v select, p pencil, e erase, f fill, q quit"
 	if s := m.text.Shape(m.doc); s != nil {
 		extra += fmt.Sprintf(" | text %dx%d align:%s", s.Width, s.Height, s.TextAlign)
 		hint = "type to edit, enter newline, esc done, ctrl+l align, ctrl+c quit"
