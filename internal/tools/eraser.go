@@ -14,9 +14,9 @@ type EraserTool struct {
 	doc     *model.Document
 	drawing bool
 
-	lastX, lastY   int
-	cellsErased    int
-	strokeErased   int
+	lastX, lastY int
+	cellsErased  int
+	strokeErased int
 }
 
 // NewEraserTool creates an eraser tool.

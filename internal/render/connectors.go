@@ -37,19 +37,6 @@ func arrowHead(d connector.Dir) rune {
 	}
 }
 
-// RenderConnectors draws every connector of the document on top of the shapes.
-//
-// Routes are computed from the current shape positions, so a connector
-// follows its shapes as soon as they move: nothing is cached between frames.
-func (r *Renderer) RenderConnectors(buf *CellBuffer, doc *model.Document) {
-	if r == nil || buf == nil || doc == nil {
-		return
-	}
-	for i := range doc.Connectors {
-		r.RenderConnector(buf, &doc.Connectors[i], doc)
-	}
-}
-
 // RenderConnector draws a single connector between the shapes it references.
 //
 // A connector whose endpoint shape is missing (or whose connection point index
@@ -70,11 +57,11 @@ func (r *Renderer) RenderConnector(buf *CellBuffer, conn *model.Connector, doc *
 	toDir := exitDir(toShape, conn.ToPoint)
 
 	path := connector.RouteDirs(
-		connector.Pt{fx, fy},
-		connector.Pt{tx, ty},
+		connector.Pt{X: fx, Y: fy},
+		connector.Pt{X: tx, Y: ty},
 		fromDir, toDir,
 		obstaclesOf(doc),
-		routeStyleOf(conn.Style),
+		routeStyleOf(conn.Router),
 	)
 	fg := ""
 	if fromShape.FGColor != "" {
@@ -97,31 +84,81 @@ func (r *Renderer) RenderConnectorPath(buf *CellBuffer, path []connector.Pt, sty
 		fg = ColorConnector
 	}
 
-	onPath := make(map[connector.Pt]bool, len(path))
-	for _, p := range path {
+	// A route is a list of corner points, so it has to be walked cell by cell
+	// before anything can be drawn.
+	cells, diag := expandPath(path)
+	if len(cells) == 0 {
+		return
+	}
+	onPath := make(map[connector.Pt]bool, len(cells))
+	for _, p := range cells {
 		onPath[p] = true
 	}
 
-	// Diagonal steps are drawn with a slash instead of a box glyph.
-	diag := make(map[connector.Pt]rune, len(path))
-	for _, seg := range connector.Segments(path) {
-		if rn, ok := diagonalGlyph(seg); ok {
-			diag[seg.From] = rn
-		}
-	}
-
-	for i, p := range path {
-		if !keepSegment(i, len(path), style) && i != 0 && i != len(path)-1 {
+	last := len(cells) - 1
+	for i, p := range cells {
+		// Dashed and dotted lines skip cells, but the two ends always stay so
+		// the line stays attached to its shapes and its arrowheads.
+		if i != 0 && i != last && !keepCell(i, last, style) {
 			continue
 		}
 		buf.Set(p.X, p.Y, Cell{Rune: connectorGlyph(p, onPath, diag[p]), FGColor: fg})
 	}
 
 	if arrowEnd {
-		r.drawArrowHead(buf, path[len(path)-1], connector.Pt{path[len(path)-2].X - path[len(path)-1].X, path[len(path)-2].Y - path[len(path)-1].Y}, fg)
+		// The head points the way the connector is travelling.
+		r.drawArrowHead(buf, cells[last], connector.Pt{X: cells[last].X - cells[last-1].X, Y: cells[last].Y - cells[last-1].Y}, fg)
 	}
 	if arrowStart {
-		r.drawArrowHead(buf, path[0], connector.Pt{path[1].X - path[0].X, path[1].Y - path[0].Y}, fg)
+		// The head at the start points back out of the line.
+		r.drawArrowHead(buf, cells[0], connector.Pt{X: cells[0].X - cells[1].X, Y: cells[0].Y - cells[1].Y}, fg)
+	}
+}
+
+// expandPath walks a route one cell at a time and returns every cell it covers.
+//
+// The second result maps the cells of a diagonal step to the slash that draws
+// them. Segments longer than a single cell are drawn straight through, so a
+// malformed route degrades instead of looping forever.
+func expandPath(path []connector.Pt) ([]connector.Pt, map[connector.Pt]rune) {
+	if len(path) == 0 {
+		return nil, nil
+	}
+	cells := []connector.Pt{path[0]}
+	diag := make(map[connector.Pt]rune)
+	for i := 0; i+1 < len(path); i++ {
+		a, b := path[i], path[i+1]
+		if a == b {
+			continue
+		}
+		dx, dy := b.X-a.X, b.Y-a.Y
+		if abs(dx) > 1 || abs(dy) > 1 {
+			cells = append(cells, b)
+			continue
+		}
+		if rn, isDiag := diagonalGlyph(dx, dy); isDiag {
+			diag[a] = rn
+			diag[b] = rn
+		}
+		x, y := a.X, a.Y
+		for x != b.X || y != b.Y {
+			x += sign(dx)
+			y += sign(dy)
+			cells = append(cells, connector.Pt{X: x, Y: y})
+		}
+	}
+	return cells, diag
+}
+
+// sign returns -1, 0 or 1.
+func sign(v int) int {
+	switch {
+	case v > 0:
+		return 1
+	case v < 0:
+		return -1
+	default:
+		return 0
 	}
 }
 
@@ -143,9 +180,10 @@ func (r *Renderer) drawArrowHead(buf *CellBuffer, p, d connector.Pt, fg string) 
 	buf.Set(p.X, p.Y, Cell{Rune: arrowHead(dir), FGColor: fg})
 }
 
-// keepSegment reports whether the i-th cell of a line of n cells is drawn for
-// the given style. Dashed lines alternate, dotted lines keep one cell in three.
-func keepSegment(i, n int, style model.ConnectorStyle) bool {
+// keepCell reports whether the i-th cell of a line ending at cell "last" is
+// drawn for the given style. Dashed lines alternate, dotted lines keep one cell
+// in three.
+func keepCell(i, last int, style model.ConnectorStyle) bool {
 	switch style {
 	case model.ConnectorDashed:
 		return i%2 == 0
@@ -156,11 +194,9 @@ func keepSegment(i, n int, style model.ConnectorStyle) bool {
 	}
 }
 
-// diagonalGlyph returns the slash for a diagonal segment, and false when the
-// segment is not diagonal.
-func diagonalGlyph(seg connector.Seg) (rune, bool) {
-	dx := seg.To.X - seg.From.X
-	dy := seg.To.Y - seg.From.Y
+// diagonalGlyph returns the slash for a single-cell diagonal step, and false
+// when the step is not diagonal.
+func diagonalGlyph(dx, dy int) (rune, bool) {
 	if abs(dx) != 1 || abs(dy) != 1 {
 		return 0, false
 	}
@@ -176,10 +212,10 @@ func connectorGlyph(p connector.Pt, onPath map[connector.Pt]bool, diagonal rune)
 	if diagonal != 0 {
 		return diagonal
 	}
-	up := onPath[connector.Pt{p.X, p.Y - 1}]
-	down := onPath[connector.Pt{p.X, p.Y + 1}]
-	left := onPath[connector.Pt{p.X - 1, p.Y}]
-	right := onPath[connector.Pt{p.X + 1, p.Y}]
+	up := onPath[connector.Pt{X: p.X, Y: p.Y - 1}]
+	down := onPath[connector.Pt{X: p.X, Y: p.Y + 1}]
+	left := onPath[connector.Pt{X: p.X - 1, Y: p.Y}]
+	right := onPath[connector.Pt{X: p.X + 1, Y: p.Y}]
 	return junctionGlyph(up, down, left, right)
 }
 
@@ -265,13 +301,10 @@ func exitDir(s *model.Shape, idx int) connector.Dir {
 	}
 }
 
-// routeStyleOf maps a connector line style onto a routing style. Dashed and
-// dotted lines are still routed orthogonally; only an explicitly styled
-// connector can ask for a staircase.
-func routeStyleOf(s model.ConnectorStyle) connector.RouteStyle {
-	if s == model.ConnectorDotted {
+// routeStyleOf maps a connector's router onto a routing style.
+func routeStyleOf(rt model.ConnectorRouter) connector.RouteStyle {
+	if rt == model.RouterStaircase {
 		return connector.RouteStaircase
 	}
 	return connector.RouteOrthogonal
 }
-

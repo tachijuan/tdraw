@@ -91,7 +91,9 @@ func (s *Shape) ConnectionPointWorldPos(idx int) (int, int) {
 	case SideTop:
 		return s.X + cp.OffsetX, s.Y + cp.OffsetY
 	case SideRight:
-		return s.X + s.Width + cp.OffsetX, s.Y + cp.OffsetY
+		// OffsetX is measured from the left edge, like every other side, so
+		// the right-edge default of OffsetX == Width lands on X+Width.
+		return s.X + cp.OffsetX, s.Y + cp.OffsetY
 	case SideBottom:
 		return s.X + cp.OffsetX, s.Y + s.Height + cp.OffsetY
 	case SideLeft:

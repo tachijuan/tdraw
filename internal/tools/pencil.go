@@ -91,9 +91,12 @@ func (t *PencilTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		if !t.drawing {
 			return nil
 		}
-		// The release position can differ from the last motion event, so plot
-		// it too; otherwise a plain click would leave nothing behind.
-		t.strokeTo(evt.X, evt.Y)
+		// Only draw if the release position differs from the last stroke
+		// position; a plain click (press+release at the same spot) already
+		// drew the cell on press.
+		if evt.X != t.lastX || evt.Y != t.lastY {
+			t.strokeTo(evt.X, evt.Y)
+		}
 		t.drawing = false
 	}
 	return nil
@@ -119,6 +122,16 @@ func (t *PencilTool) strokeTo(x, y int) {
 		t.cv.Doc.Dirty = true
 	}
 	t.lastX, t.lastY = x, y
+}
+
+// writeCell draws a single cell at (x, y) and increments the counter.
+func (t *PencilTool) writeCell(x, y int) {
+	if t.write(x, y) {
+		t.cellsDrawn++
+	}
+	if t.cv != nil && t.cv.Doc != nil {
+		t.cv.Doc.Dirty = true
+	}
 }
 
 // nextPencilChar returns the character dir steps away from cur in pencilChars.

@@ -55,6 +55,21 @@ func (r *Renderer) RenderDocument(buf *CellBuffer, doc *model.Document, selected
 	}
 }
 
+// RenderConnectors draws every connector of the document. It is meant to be
+// called after RenderDocument so that connectors are drawn on top of the shapes
+// they link.
+//
+// Routes are recomputed from the current shape positions on every call, so a
+// connector follows its shapes as soon as they move.
+func (r *Renderer) RenderConnectors(buf *CellBuffer, doc *model.Document) {
+	if r == nil || buf == nil || doc == nil {
+		return
+	}
+	for i := range doc.Connectors {
+		r.RenderConnector(buf, &doc.Connectors[i], doc)
+	}
+}
+
 // RenderSelectionBox draws a dotted/highlighted rectangle around the bounds of
 // the given shape. It is used as an extra affordance on top of the selection
 // border color.

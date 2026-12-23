@@ -50,17 +50,24 @@ func bestMiddle(a, b Pt, obstacles []Rect, bounds Rect) []Pt {
 	if a == b {
 		return nil
 	}
-	best := []Pt{b}
-	bestCost := middleCost(append([]Pt{a}, best...), obstacles, bounds)
+	// A one-bend path always exists, so it doubles as the best-effort answer
+	// when every candidate is scored against it.
+	best := []Pt{{b.X, a.Y}, b}
+	bestCost := costFrom(a, best, obstacles, bounds)
 	for _, cand := range middleCandidates(a, b, obstacles, bounds) {
-		path := make([]Pt, 0, len(cand)+1)
-		path = append(path, a)
-		path = append(path, cand...)
-		if c := middleCost(path, obstacles, bounds); c < bestCost {
+		if c := costFrom(a, cand, obstacles, bounds); c < bestCost {
 			best, bestCost = cand, c
 		}
 	}
 	return best
+}
+
+// costFrom scores a candidate that starts at a and ends at b.
+func costFrom(a Pt, cand []Pt, obstacles []Rect, bounds Rect) int {
+	path := make([]Pt, 0, len(cand)+1)
+	path = append(path, a)
+	path = append(path, cand...)
+	return middleCost(path, obstacles, bounds)
 }
 
 // middleCandidates enumerates the shapes the middle of a route can take.

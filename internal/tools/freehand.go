@@ -57,12 +57,18 @@ func (b *freehandBase) drawChar() rune {
 }
 
 // write draws a styled cell at (x, y), snapping to the grid when the canvas
-// asks for it. It reports whether anything was written.
+// asks for it. It reports whether the cell content changed (false if the cell
+// already had the same rune and colors).
 func (b *freehandBase) write(x, y int) bool {
 	if b.cv == nil {
 		return false
 	}
 	x, y = b.cv.SnapToGrid(x, y)
+	// Skip if the cell already has the same content.
+	if old, ok := b.cv.GetCell(x, y); ok &&
+		old.Rune == b.drawChar() && old.FGColor == b.fg && old.BGColor == b.bg {
+		return false
+	}
 	b.cv.SetCell(x, y, b.drawChar(), b.fg, b.bg)
 	return true
 }
@@ -100,8 +106,6 @@ func eachLinePoint(x0, y0, x1, y1 int, fn func(x, y int)) {
 	}
 
 	err := dx - dy
-	// The algorithm walks at most dx+dy cells; the bound is only a guard so a
-	// caller cannot hang the UI on an unexpected coordinate.
 	limit := dx + dy + 2
 	for i := 0; ; i++ {
 		fn(x0, y0)

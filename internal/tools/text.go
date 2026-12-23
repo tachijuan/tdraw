@@ -105,7 +105,7 @@ func (t *TextTool) HandleKey(key string, doc *model.Document) Tool {
 		return nil
 	}
 	switch key {
-	case "esc":
+	case "esc", "escape":
 		t.Stop(doc)
 	case "enter", "shift+enter":
 		t.newLine(doc)
