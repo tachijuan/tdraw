@@ -130,7 +130,7 @@ func (t *TextTool) HandleKey(key string, doc *model.Document) Tool {
 	case "ctrl+w":
 		t.deleteWordBackward(doc)
 	default:
-		if printable(key) {
+		if isPrintableKey(key) {
 			t.insert(doc, key)
 		}
 	}
@@ -259,8 +259,10 @@ func (t *TextTool) backspace(doc *model.Document) {
 	col := clamp(t.state.Cursor.Col, 0, utf8.RuneCountInString(cur))
 
 	if col > 0 {
-		prefix, suffix := splitAtCol(cur, col-1)
-		s.Content[line] = prefix + suffix
+		// Drop the rune immediately before the caret.
+		prefix, rest := splitAtCol(cur, col-1)
+		_, after := splitAtCol(rest, 1)
+		s.Content[line] = prefix + after
 		t.state.Cursor = model.TextCursor{Line: line, Col: col - 1}
 		t.reflow(doc, s)
 		return
@@ -433,14 +435,19 @@ func splitAtCol(s string, col int) (prefix, suffix string) {
 	return s, ""
 }
 
-// printable reports whether key is text that should be inserted verbatim.
-func printable(key string) bool {
+// isPrintableKey reports whether key is text that should be inserted verbatim
+// rather than a named key such as "esc" or a control combination. A bare
+// carriage return or newline counts as text: insert() splits it into lines.
+func isPrintableKey(key string) bool {
 	if key == "" {
 		return false
 	}
 	r, size := utf8.DecodeRuneInString(key)
 	if size != len(key) {
 		return false
+	}
+	if r == '\n' || r == '\r' {
+		return true
 	}
 	if r < 0x20 || r == 0x7f {
 		return false

@@ -90,8 +90,9 @@ func (t *RectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 			return nil
 		}
 		t.curX, t.curY = evt.X, evt.Y
+		s := t.Preview()
 		t.drawing = false
-		if s := t.Preview(); s != nil && doc != nil {
+		if s != nil && doc != nil {
 			doc.AddShape(s)
 			t.created = s
 		}

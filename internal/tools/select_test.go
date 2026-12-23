@@ -1,0 +1,323 @@
+package tools
+
+import (
+	"testing"
+
+	"github.com/juan/tdraw/internal/model"
+)
+
+func addRect(doc *model.Document, x, y, w, h int) *model.Shape {
+	s := model.NewShape(model.ShapeRect, x, y, w, h)
+	doc.AddShape(s)
+	return &doc.Shapes[len(doc.Shapes)-1]
+}
+
+func TestSelectToolIdentity(t *testing.T) {
+	st := NewSelectTool()
+	if st.Name() != "Select" {
+		t.Errorf("Name() = %q", st.Name())
+	}
+	if st.Key() != "v" {
+		t.Errorf("Key() = %q, want \"v\"", st.Key())
+	}
+	if st.CursorShape() == 0 {
+		t.Error("CursorShape() should not be zero")
+	}
+	if st.SelectedID() != "" {
+		t.Errorf("SelectedID() = %q, want empty", st.SelectedID())
+	}
+}
+
+func TestSelectToolClickSelects(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	s := addRect(doc, 2, 2, 5, 4)
+
+	st.HandleMouse(press(3, 3), doc)
+
+	if st.SelectedID() != s.ID {
+		t.Fatalf("selected %q, want %q", st.SelectedID(), s.ID)
+	}
+	if !st.IsDragging() {
+		t.Error("press on a shape should start a drag")
+	}
+	if got := st.Selected(doc); got == nil || got.ID != s.ID {
+		t.Errorf("Selected() = %v, want the clicked shape", got)
+	}
+}
+
+func TestSelectToolClickEmptyDeselects(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	s := addRect(doc, 2, 2, 5, 4)
+	st.SetSelected(s.ID)
+
+	st.HandleMouse(press(20, 20), doc)
+
+	if st.SelectedID() != "" {
+		t.Errorf("selection should be cleared, got %q", st.SelectedID())
+	}
+	if st.IsDragging() {
+		t.Error("clicking empty space should not start a drag")
+	}
+}
+
+func TestSelectToolDragMovesShape(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	s := addRect(doc, 2, 2, 5, 4)
+
+	st.HandleMouse(press(3, 3), doc)
+	st.HandleMouse(move(5, 3), doc)
+	st.HandleMouse(move(5, 6), doc)
+	st.HandleMouse(release(5, 6), doc)
+
+	got := doc.GetShape(s.ID)
+	if got == nil {
+		t.Fatal("shape disappeared")
+	}
+	if got.X != 4 || got.Y != 5 {
+		t.Errorf("shape at (%d,%d), want (4,5)", got.X, got.Y)
+	}
+	if st.IsDragging() {
+		t.Error("release should end the drag")
+	}
+	// The size must be untouched by a move.
+	if got.Width != 5 || got.Height != 4 {
+		t.Errorf("size changed to %dx%d", got.Width, got.Height)
+	}
+}
+
+func TestSelectToolMoveWithoutPressIsIgnored(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	s := addRect(doc, 0, 0, 3, 3)
+
+	st.HandleMouse(move(10, 10), doc)
+
+	got := doc.GetShape(s.ID)
+	if got.X != 0 || got.Y != 0 {
+		t.Errorf("shape moved to (%d,%d) without a press", got.X, got.Y)
+	}
+}
+
+func TestSelectToolMoveAfterReleaseIsIgnored(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	s := addRect(doc, 0, 0, 3, 3)
+
+	st.HandleMouse(press(1, 1), doc)
+	st.HandleMouse(release(1, 1), doc)
+	st.HandleMouse(move(6, 6), doc)
+
+	got := doc.GetShape(s.ID)
+	if got.X != 0 || got.Y != 0 {
+		t.Errorf("shape moved after release to (%d,%d)", got.X, got.Y)
+	}
+}
+
+func TestSelectToolSelectsTopmostShape(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+
+	low := addRect(doc, 0, 0, 6, 6)
+	low.ZIndex = 1
+	high := addRect(doc, 2, 2, 6, 6)
+	high.ZIndex = 9
+
+	st.HandleMouse(press(3, 3), doc)
+	if st.SelectedID() != high.ID {
+		t.Errorf("selected %q, want the higher ZIndex shape %q", st.SelectedID(), high.ID)
+	}
+}
+
+func TestSelectToolIgnoresHiddenShapes(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	s := addRect(doc, 0, 0, 5, 5)
+	s.Hidden = true
+
+	st.HandleMouse(press(1, 1), doc)
+	if st.SelectedID() != "" {
+		t.Errorf("hidden shape selected: %q", st.SelectedID())
+	}
+}
+
+func TestSelectToolDeleteRemovesShape(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	s := addRect(doc, 0, 0, 5, 5)
+
+	st.HandleMouse(press(1, 1), doc)
+	st.HandleKey("delete", doc)
+
+	if len(doc.Shapes) != 0 {
+		t.Fatalf("got %d shapes after delete, want 0", len(doc.Shapes))
+	}
+	if st.SelectedID() != "" {
+		t.Errorf("selection should be cleared, got %q", st.SelectedID())
+	}
+	_ = s
+}
+
+func TestSelectToolBackspaceAlsoDeletes(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	addRect(doc, 0, 0, 5, 5)
+
+	st.HandleMouse(press(1, 1), doc)
+	st.HandleKey("backspace", doc)
+
+	if len(doc.Shapes) != 0 {
+		t.Errorf("got %d shapes, want 0", len(doc.Shapes))
+	}
+}
+
+func TestSelectToolEscapeDeselects(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	s := addRect(doc, 0, 0, 5, 5)
+
+	st.SetSelected(s.ID)
+	st.HandleKey("escape", doc)
+
+	if st.SelectedID() != "" {
+		t.Errorf("escape should clear the selection, got %q", st.SelectedID())
+	}
+	if len(doc.Shapes) != 1 {
+		t.Error("escape must not delete the shape")
+	}
+}
+
+func TestSelectToolDeleteWithoutSelection(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	addRect(doc, 0, 0, 5, 5)
+
+	st.HandleKey("delete", doc)
+	if len(doc.Shapes) != 1 {
+		t.Errorf("delete without a selection removed a shape: %d left", len(doc.Shapes))
+	}
+}
+
+func TestSelectToolDoesNotMoveLockedShapes(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	s := addRect(doc, 2, 2, 5, 5)
+	s.Locked = true
+
+	st.HandleMouse(press(3, 3), doc)
+	st.HandleMouse(move(8, 8), doc)
+
+	got := doc.GetShape(s.ID)
+	if got.X != 2 || got.Y != 2 {
+		t.Errorf("locked shape moved to (%d,%d)", got.X, got.Y)
+	}
+}
+
+func TestSelectToolMovesWholeGroup(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+
+	a := addRect(doc, 0, 0, 3, 3)
+	b := addRect(doc, 5, 0, 3, 3)
+	doc.GroupShapes([]string{a.ID, b.ID})
+
+	st.HandleMouse(press(1, 1), doc)
+	st.HandleMouse(move(4, 2), doc)
+
+	ga, gb := doc.GetShape(a.ID), doc.GetShape(b.ID)
+	if ga.X != 3 || ga.Y != 1 {
+		t.Errorf("A at (%d,%d), want (3,1)", ga.X, ga.Y)
+	}
+	if gb.X != 8 || gb.Y != 1 {
+		t.Errorf("B at (%d,%d), want (8,1)", gb.X, gb.Y)
+	}
+}
+
+func TestSelectToolHandlesNilDocument(t *testing.T) {
+	st := NewSelectTool()
+	st.Activate(nil)
+
+	st.HandleMouse(press(1, 1), nil)
+	st.HandleMouse(move(4, 4), nil)
+	st.HandleMouse(release(4, 4), nil)
+	st.HandleKey("delete", nil)
+
+	if st.SelectedID() != "" {
+		t.Errorf("selection = %q, want empty", st.SelectedID())
+	}
+	if st.Selected(nil) != nil {
+		t.Error("Selected(nil) should be nil without a document")
+	}
+}
+
+func TestSelectToolIgnoresOtherButtons(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	s := addRect(doc, 0, 0, 5, 5)
+
+	st.HandleMouse(MouseEvent{Type: MousePress, X: 1, Y: 1, Button: 2}, doc)
+	if st.SelectedID() != "" {
+		t.Error("right button should not select")
+	}
+	if st.IsDragging() {
+		t.Error("right button should not start a drag")
+	}
+	_ = s
+}
+
+func TestHitTest(t *testing.T) {
+	doc := model.NewDocument()
+	inside := addRect(doc, 5, 5, 4, 4)
+	addRect(doc, 0, 0, 3, 3)
+
+	if got := HitTest(doc, 6, 6); got == nil || got.ID != inside.ID {
+		t.Errorf("HitTest(6,6) = %v, want the shape at (5,5)", got)
+	}
+	if got := HitTest(doc, 4, 4); got != nil {
+		t.Errorf("HitTest(4,4) = %v, want nil (edges are exclusive)", got)
+	}
+	if got := HitTest(doc, 9, 9); got != nil {
+		t.Errorf("HitTest(9,9) = %v, want nil (past the bottom-right edge)", got)
+	}
+	if got := HitTest(doc, 5, 5); got == nil || got.ID != inside.ID {
+		t.Errorf("HitTest(5,5) = %v, want the top-left cell of the shape", got)
+	}
+	if got := HitTest(nil, 0, 0); got != nil {
+		t.Errorf("HitTest on nil doc = %v, want nil", got)
+	}
+}
+
+func TestSelectToolWithToolManager(t *testing.T) {
+	doc := model.NewDocument()
+	s := addRect(doc, 1, 1, 5, 5)
+
+	tm := NewToolManager(NewSelectTool(), NewRectTool())
+	tm.SetActive("v", doc)
+
+	st := tm.Active().(*SelectTool)
+	st.HandleMouse(press(2, 2), doc)
+	if st.SelectedID() != s.ID {
+		t.Fatalf("selected %q, want %q", st.SelectedID(), s.ID)
+	}
+
+	tm.SetActive("r", doc)
+	if tm.Active().Key() != "r" {
+		t.Fatalf("tool switch failed")
+	}
+}
