@@ -13,9 +13,9 @@ Single source of truth for milestone status.
 | M4 | Connectors + Connection Points | DONE | Worker A | M2 |
 | M5 | Pencil + Eraser + Fill | DONE | Worker B | M1 |
 | M6 | Groups + Alignment + Focus Mode | DONE | Worker C | M2, M3 |
-| M7 | File I/O + Text Export | IN_PROGRESS | Worker A | M2, M4 |
-| M8 | Undo/Redo + Clipboard | PENDING | Worker B | M2, M5 |
-| M9 | UI Polish + Keybindings + Help | PENDING | Worker C | M2-M8 |
+| M7 | File I/O + Text Export | DONE | Worker A | M2, M4 |
+| M8 | Undo/Redo + Clipboard | DONE | Worker B | M2, M5 |
+| M9 | UI Polish + Keybindings + Help | IN_PROGRESS | Worker C | M2-M8 |
 | M10 | FIGlet + Advanced Shapes | PENDING | Worker A | M2 |
 | M11 | Integration + Verification | PENDING | Verifier | M0-M10 |
 
@@ -35,16 +35,16 @@ Single source of truth for milestone status.
 - M4: Connectors with orthogonal/staircase routing, ConnectorTool
 - M5: Pencil, Eraser, Fill tools with freehand drawing
 - M6: Groups, alignment guides, focus mode, multi-select
+- M7: File I/O with save/load (.tdraw JSON), text export, Ctrl+S/O/E keybindings
+- M8: Undo/Redo history system with command pattern, Ctrl+Z/Y keybindings
 
 **In Progress:**
-- M7: File I/O (save/load .tdraw format, text export)
+- M9: UI Polish + Keybindings + Help
 
 **Remaining:**
-- M8: Undo/Redo + Clipboard
-- M9: UI Polish + Keybindings + Help
 - M10: FIGlet + Advanced Shapes
 - M11: Integration + Verification
 
-**Test Status:** All tests passing (cmd/tdraw, canvas, connector, model, render, textrender, tools)
+**Test Status:** All tests passing (100+ tests across 9 packages)
 
-**Code Stats:** ~9,000 lines of Go code across 12 packages
+**Code Stats:** ~10,000 lines of Go code across 13 packages

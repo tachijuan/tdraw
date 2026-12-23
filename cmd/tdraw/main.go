@@ -45,6 +45,7 @@ type appModel struct {
 	eraser   *tools.EraserTool
 	fill     *tools.FillTool
 	history  *history.History
+	help     *HelpOverlay
 
 	winW, winH     int
 	mouseX, mouseY int
@@ -67,6 +68,7 @@ func initialModel() *appModel {
 		eraser:   tools.NewEraserTool(),
 		fill:     tools.NewFillTool(),
 		history:  history.New(100),
+		help:     NewHelpOverlay(),
 	}
 	m.tm = tools.NewToolManager(m.sel, m.rect, m.text, m.pencil, m.eraser, m.fill)
 	m.cv = canvas.NewCanvas(doc, doc.Width, doc.Height)
@@ -133,6 +135,10 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 	case "q", "ctrl+c":
 		m.quitting = true
 		return m, tea.Quit
+	case "?":
+		m.help.Toggle()
+		m.err = ""
+		return m, nil
 	case "home":
 		m.cv.SetViewport(0, 0)
 		return m, nil
@@ -359,6 +365,14 @@ func (m *appModel) View() string {
 	sb.WriteByte('\n')
 	sb.WriteString(buf.Render())
 	sb.WriteString(m.statusBar(cw))
+
+	// Show help overlay if visible
+	if m.help.Visible() {
+		helpText := m.help.Render()
+		sb.WriteString("\n")
+		sb.WriteString(helpText)
+	}
+
 	return sb.String()
 }
 
