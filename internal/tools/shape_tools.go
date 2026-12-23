@@ -16,7 +16,7 @@ func NewDiamondTool() *DiamondTool {
 func (t *DiamondTool) Name() string { return "Diamond" }
 
 // Key returns the single-key shortcut for this tool.
-func (t *DiamondTool) Key() string { return "d" }
+func (t *DiamondTool) Key() string { return "w" }
 
 // CursorShape returns the cursor character for this tool.
 func (t *DiamondTool) CursorShape() rune { return '◇' }
@@ -106,7 +106,7 @@ func NewParallelogramTool() *ParallelogramTool {
 func (t *ParallelogramTool) Name() string { return "Parallelogram" }
 
 // Key returns the single-key shortcut for this tool.
-func (t *ParallelogramTool) Key() string { return "p" }
+func (t *ParallelogramTool) Key() string { return "l" }
 
 // CursorShape returns the cursor character for this tool.
 func (t *ParallelogramTool) CursorShape() rune { return '▱' }

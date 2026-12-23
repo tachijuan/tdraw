@@ -16,8 +16,8 @@ Single source of truth for milestone status.
 | M7 | File I/O + Text Export | DONE | Worker A | M2, M4 |
 | M8 | Undo/Redo + Clipboard | DONE | Worker B | M2, M5 |
 | M9 | UI Polish + Keybindings + Help | DONE | Worker C | M2-M8 |
-| M10 | FIGlet + Advanced Shapes | IN_PROGRESS | Worker A | M2 |
-| M11 | Integration + Verification | PENDING | Verifier | M0-M10 |
+| M10 | FIGlet + Advanced Shapes | DONE | Worker A | M2 |
+| M11 | Integration + Verification | IN_PROGRESS | Verifier | M0-M10 |
 
 ## Status Legend
 - PENDING: Not started
@@ -37,14 +37,12 @@ Single source of truth for milestone status.
 - M6: Groups, alignment guides, focus mode, multi-select
 - M7: File I/O with save/load (.tdraw JSON), text export, Ctrl+S/O/E keybindings
 - M8: Undo/Redo history system with command pattern, Ctrl+Z/Y keybindings
+- M9: UI Polish with help overlay (? key), comprehensive keybindings
+- M10: FIGlet with 5 fonts, advanced shapes (diamond, circle, parallelogram)
 
 **In Progress:**
-- M9: UI Polish + Keybindings + Help
-
-**Remaining:**
-- M10: FIGlet + Advanced Shapes
 - M11: Integration + Verification
 
-**Test Status:** All tests passing (100+ tests across 9 packages)
+**Test Status:** All tests passing (130+ tests across 10 packages)
 
-**Code Stats:** ~10,000 lines of Go code across 13 packages
+**Code Stats:** ~12,000 lines of Go code across 14 packages

@@ -46,6 +46,10 @@ type appModel struct {
 	eraser   *tools.EraserTool
 	fill     *tools.FillTool
 	conn     *tools.ConnectorTool
+	diamond  *tools.DiamondTool
+	circle   *tools.CircleTool
+	parallelogram *tools.ParallelogramTool
+	figlet   *tools.FigletTool
 	history  *history.History
 	help     *HelpOverlay
 
@@ -70,10 +74,14 @@ func initialModel() *appModel {
 		eraser:   tools.NewEraserTool(),
 		fill:     tools.NewFillTool(),
 		conn:     tools.NewConnectorTool(),
+		diamond:  tools.NewDiamondTool(),
+		circle:   tools.NewCircleTool(),
+		parallelogram: tools.NewParallelogramTool(),
+		figlet:   tools.NewFigletTool(),
 		history:  history.New(100),
 		help:     NewHelpOverlay(),
 	}
-	m.tm = tools.NewToolManager(m.sel, m.rect, m.text, m.pencil, m.eraser, m.fill, m.conn)
+	m.tm = tools.NewToolManager(m.sel, m.rect, m.text, m.pencil, m.eraser, m.fill, m.conn, m.diamond, m.circle, m.parallelogram, m.figlet)
 	m.cv = canvas.NewCanvas(doc, doc.Width, doc.Height)
 	// The freehand tools write into the canvas's cell layer, which the Tool
 	// interface does not carry, so bind them to it explicitly.

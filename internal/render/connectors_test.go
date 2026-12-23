@@ -309,7 +309,7 @@ func TestRenderConnectionPointsSkipsHidden(t *testing.T) {
 
 func TestRenderConnectorPath(t *testing.T) {
 	buf := NewCellBuffer(8, 4)
-	path := []connector.Pt{{0, 1}, {3, 1}, {3, 3}, {6, 3}}
+	path := []connector.Pt{{X: 0, Y: 1}, {X: 3, Y: 1}, {X: 3, Y: 3}, {X: 6, Y: 3}}
 	NewRenderer().RenderConnectorPath(buf, path, model.ConnectorSolid, false, false, "")
 
 	want := []string{
@@ -325,7 +325,7 @@ func TestRenderConnectorPathEmpty(t *testing.T) {
 	buf := NewCellBuffer(4, 4)
 	r := NewRenderer()
 	r.RenderConnectorPath(buf, nil, model.ConnectorSolid, true, true, "")
-	r.RenderConnectorPath(buf, []connector.Pt{{1, 1}}, model.ConnectorSolid, true, true, "")
+	r.RenderConnectorPath(buf, []connector.Pt{{X: 1, Y: 1}}, model.ConnectorSolid, true, true, "")
 	if strings.TrimRight(buf.ToText(), "\n") != "" {
 		t.Errorf("a one-point path drew:\n%s", buf.ToText())
 	}
@@ -333,7 +333,7 @@ func TestRenderConnectorPathEmpty(t *testing.T) {
 
 func TestRenderConnectorPathStyled(t *testing.T) {
 	buf := NewCellBuffer(8, 1)
-	path := []connector.Pt{{0, 0}, {7, 0}}
+	path := []connector.Pt{{X: 0, Y: 0}, {X: 7, Y: 0}}
 	NewRenderer().RenderConnectorPath(buf, path, model.ConnectorSolid, false, false, "196")
 	for x := 0; x < 8; x++ {
 		c, _ := buf.Get(x, 0)
