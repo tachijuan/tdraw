@@ -18,6 +18,7 @@ type Shape struct {
 	Width       int               `json:"width"`
 	Height      int               `json:"height"`
 	Content     []string          `json:"content"`
+	TextAlign   TextAlign         `json:"textAlign"`
 	BorderStyle BorderStyle       `json:"border"`
 	FillChar    rune              `json:"fillChar"`
 	FGColor     string            `json:"fg,omitempty"`

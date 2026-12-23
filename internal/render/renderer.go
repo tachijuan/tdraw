@@ -1,0 +1,222 @@
+package render
+
+import (
+	"sort"
+
+	"github.com/juan/tdraw/internal/model"
+	"github.com/juan/tdraw/internal/textrender"
+)
+
+// Color palette used by the renderer. Values are ANSI 256-color indices.
+const (
+	// ColorSelected is the border color used for the selected shape.
+	ColorSelected = "226"
+	// ColorShadow is the color of a shape's drop shadow.
+	ColorShadow = "238"
+	// ColorSelectionHandle marks the corners of a selection box.
+	ColorSelectionHandle = "220"
+)
+
+// Renderer draws shapes and documents onto a cell buffer.
+//
+// A Renderer is stateless apart from optional style overrides, so a single
+// instance can be shared and reused across frames.
+type Renderer struct{}
+
+// NewRenderer creates a new renderer.
+func NewRenderer() *Renderer {
+	return &Renderer{}
+}
+
+// RenderShape draws a shape into the provided cell buffer.
+//
+// Coordinates are absolute (world) coordinates; the buffer simply clips
+// anything that falls outside it. When selected is true the border is drawn in
+// the selection color.
+func (r *Renderer) RenderShape(buf *CellBuffer, shape *model.Shape, selected bool) {
+	if r == nil || buf == nil || shape == nil || shape.Hidden {
+		return
+	}
+	if shape.Shadow {
+		r.renderShadow(buf, shape)
+	}
+	r.renderBody(buf, shape, selected)
+}
+
+// RenderDocument draws every visible shape of a document in Z order.
+// The shape whose ID matches selectedID is drawn as selected.
+func (r *Renderer) RenderDocument(buf *CellBuffer, doc *model.Document, selectedID string) {
+	if r == nil || buf == nil || doc == nil {
+		return
+	}
+	for _, i := range drawOrder(doc) {
+		s := &doc.Shapes[i]
+		r.RenderShape(buf, s, s.ID == selectedID && selectedID != "")
+	}
+}
+
+// RenderSelectionBox draws a dotted/highlighted rectangle around the bounds of
+// the given shape. It is used as an extra affordance on top of the selection
+// border color.
+func (r *Renderer) RenderSelectionBox(buf *CellBuffer, shape *model.Shape) {
+	if r == nil || buf == nil || shape == nil {
+		return
+	}
+	x0, y0, w, h := shape.Bounds()
+	for x := x0 - 1; x <= x0+w; x++ {
+		buf.Set(x, y0-1, Cell{Rune: '·', FGColor: ColorSelectionHandle})
+		buf.Set(x, y0+h, Cell{Rune: '·', FGColor: ColorSelectionHandle})
+	}
+	for y := y0 - 1; y <= y0+h; y++ {
+		buf.Set(x0-1, y, Cell{Rune: '·', FGColor: ColorSelectionHandle})
+		buf.Set(x0+w, y, Cell{Rune: '·', FGColor: ColorSelectionHandle})
+	}
+}
+
+// renderShadow blits a dimmed copy of the shape offset by (1,1), but only onto
+// cells that are currently empty so earlier drawing is never clobbered.
+func (r *Renderer) renderShadow(buf *CellBuffer, shape *model.Shape) {
+	w, h := shape.Width, shape.Height
+	if w <= 0 || h <= 0 {
+		return
+	}
+	tmp := NewCellBuffer(w, h)
+	r.renderBody(tmp, shape, false)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c, _ := tmp.Get(x, y)
+			if c.Blank() {
+				continue
+			}
+			tx, ty := shape.X+1+x, shape.Y+1+y
+			if buf.IsBlank(tx, ty) {
+				buf.Set(tx, ty, Cell{Rune: c.Rune, FGColor: ColorShadow})
+			}
+		}
+	}
+}
+
+// renderBody draws the fill, content and border of a shape at its own position.
+func (r *Renderer) renderBody(buf *CellBuffer, shape *model.Shape, selected bool) {
+	if shape.Width <= 0 || shape.Height <= 0 {
+		return
+	}
+	borderFG := shape.FGColor
+	if selected {
+		borderFG = ColorSelected
+	}
+	contentFG := shape.FGColor
+	if contentFG == "" && selected {
+		contentFG = ColorSelected
+	}
+
+	r.renderFill(buf, shape)
+	r.renderContent(buf, shape, contentFG)
+	r.renderBorder(buf, shape, borderFG)
+}
+
+// renderFill paints the interior of the shape with its fill character and
+// background color. Shapes without a border use their whole bounds.
+func (r *Renderer) renderFill(buf *CellBuffer, shape *model.Shape) {
+	ix, iy, iw, ih := interiorOf(shape)
+	if iw <= 0 || ih <= 0 {
+		return
+	}
+	fill := shape.FillChar
+	if fill == 0 || fill == BlankRune {
+		fill = BlankRune
+	}
+	for y := iy; y < iy+ih; y++ {
+		for x := ix; x < ix+iw; x++ {
+			buf.Set(x, y, Cell{
+				Rune:    fill,
+				FGColor: shape.FGColor,
+				BGColor: shape.BGColor,
+			})
+		}
+	}
+}
+
+// renderBorder draws the border characters of the shape.
+func (r *Renderer) renderBorder(buf *CellBuffer, shape *model.Shape, fg string) {
+	if shape.BorderStyle == model.BorderNone {
+		return
+	}
+	x0, y0, w, h := shape.Bounds()
+	bc := model.BorderChars(shape.BorderStyle)
+	tl, tr, bl, br, horiz, vert := bc[0], bc[1], bc[2], bc[3], bc[4], bc[5]
+
+	// Border cells keep the shape's background so a filled box has no holes.
+	put := func(x, y int, rn rune) {
+		buf.Set(x, y, Cell{Rune: rn, FGColor: fg, BGColor: shape.BGColor})
+	}
+
+	if w >= 1 {
+		put(x0, y0, tl)
+	}
+	if w >= 2 {
+		put(x0+w-1, y0, tr)
+	}
+	if h >= 2 {
+		put(x0, y0+h-1, bl)
+	}
+	if h >= 2 && w >= 2 {
+		put(x0+w-1, y0+h-1, br)
+	}
+	// Horizontal edges.
+	if w > 2 {
+		for x := x0 + 1; x < x0+w-1; x++ {
+			put(x, y0, horiz)
+			put(x, y0+h-1, horiz)
+		}
+	}
+	// Vertical edges.
+	if h > 2 {
+		for y := y0 + 1; y < y0+h-1; y++ {
+			put(x0, y, vert)
+			put(x0+w-1, y, vert)
+		}
+	}
+}
+
+// renderContent draws the shape's text lines inside the shape, honouring the
+// shape's text alignment and clipping to its interior (see internal/textrender).
+func (r *Renderer) renderContent(buf *CellBuffer, shape *model.Shape, fg string) {
+	if len(shape.Content) == 0 {
+		return
+	}
+	ix, iy, iw, ih := interiorOf(shape)
+	if iw <= 0 || ih <= 0 {
+		return
+	}
+	for i, line := range textrender.InteriorLines(shape) {
+		if i >= ih {
+			break
+		}
+		for j, rn := range []rune(line) {
+			x := ix + j
+			if x >= ix+iw {
+				break
+			}
+			buf.Set(x, iy+i, Cell{Rune: rn, FGColor: fg, BGColor: shape.BGColor})
+		}
+	}
+}
+
+// interiorOf returns the interior rectangle of a shape using the model's own
+// border-thickness rules, so fills and text stay aligned with the border.
+func interiorOf(shape *model.Shape) (x, y, w, h int) {
+	return shape.InnerX(), shape.InnerY(), shape.InnerWidth(), shape.InnerHeight()
+}
+
+// drawOrder returns shape indices sorted by ZIndex, stable for equal values.
+func drawOrder(doc *model.Document) []int {
+	idx := make([]int, len(doc.Shapes))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(a, b int) bool {
+		return doc.Shapes[idx[a]].ZIndex < doc.Shapes[idx[b]].ZIndex
+	})
+	return idx
+}

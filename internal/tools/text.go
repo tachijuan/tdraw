@@ -1,0 +1,465 @@
+package tools
+
+import (
+	"strings"
+	"unicode/utf8"
+
+	"github.com/juan/tdraw/internal/model"
+)
+
+// EditorState is the mutable text-editing state of a text tool. It records
+// which shape is being edited and where the caret sits inside its content.
+type EditorState struct {
+	ShapeID string
+	Cursor  model.TextCursor
+	Editing bool
+	// CreatedByTool is true when the text tool created the shape itself; an
+	// empty shape left by a fresh text box is discarded on exit.
+	CreatedByTool bool
+}
+
+// TextTool creates and edits text box shapes (FR-TEXT-01, FR-TEXT-04).
+//
+// Clicking a shape edits it in place; clicking empty space creates a new text
+// box. While editing, keys are consumed by the editor rather than the tool
+// manager, so tool-switch letters cannot be typed into the text.
+type TextTool struct {
+	state EditorState
+}
+
+// NewTextTool creates a text tool ready for use.
+func NewTextTool() *TextTool {
+	return &TextTool{}
+}
+
+// Name returns the display name of the tool.
+func (t *TextTool) Name() string { return "Text" }
+
+// Key returns the single-key shortcut for this tool.
+func (t *TextTool) Key() string { return "t" }
+
+// CursorShape returns the cursor character for this tool.
+func (t *TextTool) CursorShape() rune { return 'I' }
+
+// Activate is called when the tool becomes active.
+func (t *TextTool) Activate(doc *model.Document) {}
+
+// Deactivate is called when the tool is replaced by another. Any in-progress
+// edit is committed as-is (the shape keeps whatever was typed).
+func (t *TextTool) Deactivate(doc *model.Document) {
+	t.state.Editing = false
+}
+
+// Editing reports whether the tool is currently capturing keys for text input.
+// The application model uses this to route key events to the tool.
+func (t *TextTool) Editing() bool { return t.state.Editing }
+
+// State returns a copy of the editing state.
+func (t *TextTool) State() EditorState { return t.state }
+
+// Cursor returns the caret position, or the zero value when not editing.
+func (t *TextTool) Cursor() model.TextCursor { return t.state.Cursor }
+
+// Shape returns the shape being edited, or nil.
+func (t *TextTool) Shape(doc *model.Document) *model.Shape {
+	if !t.state.Editing {
+		return nil
+	}
+	return doc.GetShape(t.state.ShapeID)
+}
+
+// HandleMouse starts editing an existing shape, or creates a new text box under
+// the pointer. The tool stays active in both cases.
+func (t *TextTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
+	if evt.Button != 0 {
+		return nil
+	}
+	switch evt.Type {
+	case MousePress:
+	default:
+		return nil
+	}
+
+	if s := topShapeAt(doc, evt.X, evt.Y); s != nil {
+		t.Begin(doc, s.ID)
+		return nil
+	}
+	s := model.NewTextBox(evt.X, evt.Y, nil)
+	doc.AddShape(s)
+	t.beginShape(doc, s.ID, true)
+	return nil
+}
+
+// beginShape marks shapeID as the edit target and parks the caret at its end,
+// finishing any edit already in progress first.
+func (t *TextTool) beginShape(doc *model.Document, shapeID string, createdByTool bool) {
+	t.Stop(doc)
+	t.state = EditorState{ShapeID: shapeID, CreatedByTool: createdByTool, Editing: true}
+	t.placeCaretAtEnd(doc)
+}
+
+// HandleKey processes a key press. While not editing it does nothing (the tool
+// waits for a click); while editing it mutates the shape's content.
+func (t *TextTool) HandleKey(key string, doc *model.Document) Tool {
+	if !t.state.Editing {
+		return nil
+	}
+	switch key {
+	case "esc":
+		t.Stop(doc)
+	case "enter", "shift+enter":
+		t.newLine(doc)
+	case "backspace", "ctrl+h":
+		t.backspace(doc)
+	case "delete", "ctrl+d":
+		t.deleteForward(doc)
+	case "left":
+		t.moveLeft(doc)
+	case "right":
+		t.moveRight(doc)
+	case "up":
+		t.moveVertical(doc, -1)
+	case "down":
+		t.moveVertical(doc, 1)
+	case "home", "ctrl+a":
+		t.moveToLineStart()
+	case "end", "ctrl+e":
+		t.moveToLineEnd(doc)
+	case "tab":
+		t.insert(doc, "    ")
+	case "ctrl+w":
+		t.deleteWordBackward(doc)
+	default:
+		if printable(key) {
+			t.insert(doc, key)
+		}
+	}
+	return nil
+}
+
+// Begin starts editing the shape with the given ID, placing the caret at its
+// end. It reports whether the shape was found.
+func (t *TextTool) Begin(doc *model.Document, shapeID string) bool {
+	s := doc.GetShape(shapeID)
+	if s == nil {
+		return false
+	}
+	if t.state.Editing && t.state.ShapeID == shapeID {
+		return true
+	}
+	t.beginShape(doc, shapeID, false)
+	return true
+}
+
+// BeginAt starts editing at (x, y): an existing shape there is edited, otherwise
+// a new minimum-size text box is created and edited. It returns the shape ID,
+// or "" when nothing could be edited.
+func (t *TextTool) BeginAt(doc *model.Document, x, y int) string {
+	if s := topShapeAt(doc, x, y); s != nil {
+		t.Begin(doc, s.ID)
+		return s.ID
+	}
+	s := model.NewTextBox(x, y, nil)
+	doc.AddShape(s)
+	t.beginShape(doc, s.ID, true)
+	return s.ID
+}
+
+// Stop ends editing. A text box created by the tool that is still empty is
+// removed, so a stray click does not leave debris on the canvas.
+func (t *TextTool) Stop(doc *model.Document) {
+	if !t.state.Editing {
+		return
+	}
+	if t.state.CreatedByTool {
+		if s := doc.GetShape(t.state.ShapeID); s != nil && s.IsEmpty() {
+			doc.RemoveShape(s.ID)
+		}
+	}
+	t.state = EditorState{}
+}
+
+// CycleAlignment rotates the edited shape's text alignment and reports the new
+// value. It is a no-op when not editing.
+func (t *TextTool) CycleAlignment(doc *model.Document) model.TextAlign {
+	s := t.Shape(doc)
+	if s == nil {
+		return model.AlignLeft
+	}
+	s.TextAlign = model.NextAlign(s.TextAlign)
+	doc.Dirty = true
+	return s.TextAlign
+}
+
+// SetAlignment sets the edited shape's alignment explicitly.
+func (t *TextTool) SetAlignment(doc *model.Document, a model.TextAlign) {
+	if s := t.Shape(doc); s != nil {
+		s.TextAlign = a
+		doc.Dirty = true
+	}
+}
+
+// insert appends text at the caret, splitting the insertion across lines when
+// the text contains newlines.
+func (t *TextTool) insert(doc *model.Document, text string) {
+	s := t.Shape(doc)
+	if s == nil {
+		return
+	}
+	lines := strings.Split(strings.ReplaceAll(text, "\t", "    "), "\n")
+	for i, part := range lines {
+		if i > 0 {
+			t.newLine(doc)
+		}
+		if part == "" {
+			continue
+		}
+		t.insertAtCaret(s, part)
+	}
+	t.reflow(doc, s)
+}
+
+func (t *TextTool) insertAtCaret(s *model.Shape, text string) {
+	line := clamp(t.state.Cursor.Line, 0, len(s.Content)-1)
+	cur := s.Content[line]
+	col := clamp(t.state.Cursor.Col, 0, utf8.RuneCountInString(cur))
+	prefix, suffix := splitAtCol(cur, col)
+	s.Content[line] = prefix + text + suffix
+	t.state.Cursor = model.TextCursor{Line: line, Col: col + utf8.RuneCountInString(text)}
+}
+
+func (t *TextTool) newLine(doc *model.Document) {
+	s := t.Shape(doc)
+	if s == nil {
+		return
+	}
+	line := clamp(t.state.Cursor.Line, 0, len(s.Content)-1)
+	cur := s.Content[line]
+	col := clamp(t.state.Cursor.Col, 0, utf8.RuneCountInString(cur))
+	prefix, suffix := splitAtCol(cur, col)
+
+	s.Content[line] = prefix
+	newContent := make([]string, 0, len(s.Content)+1)
+	newContent = append(newContent, s.Content[:line+1]...)
+	newContent = append(newContent, suffix)
+	newContent = append(newContent, s.Content[line+1:]...)
+	s.Content = newContent
+
+	t.state.Cursor = model.TextCursor{Line: line + 1, Col: 0}
+	t.reflow(doc, s)
+}
+
+func (t *TextTool) backspace(doc *model.Document) {
+	s := t.Shape(doc)
+	if s == nil {
+		return
+	}
+	line := clamp(t.state.Cursor.Line, 0, len(s.Content)-1)
+	cur := s.Content[line]
+	col := clamp(t.state.Cursor.Col, 0, utf8.RuneCountInString(cur))
+
+	if col > 0 {
+		prefix, suffix := splitAtCol(cur, col-1)
+		s.Content[line] = prefix + suffix
+		t.state.Cursor = model.TextCursor{Line: line, Col: col - 1}
+		t.reflow(doc, s)
+		return
+	}
+	if line == 0 || len(s.Content) == 1 {
+		if line == 0 {
+			s.Content[0] = ""
+			t.state.Cursor = model.TextCursor{Line: 0, Col: 0}
+			t.reflow(doc, s)
+		}
+		return
+	}
+	// Join with the end of the previous line.
+	prev := s.Content[line-1]
+	col = utf8.RuneCountInString(prev)
+	s.Content[line-1] = prev + s.Content[line]
+	s.Content = append(s.Content[:line-1], s.Content[line:]...)
+	t.state.Cursor = model.TextCursor{Line: line - 1, Col: col}
+	t.reflow(doc, s)
+}
+
+func (t *TextTool) deleteForward(doc *model.Document) {
+	s := t.Shape(doc)
+	if s == nil {
+		return
+	}
+	line := clamp(t.state.Cursor.Line, 0, len(s.Content)-1)
+	cur := s.Content[line]
+	col := clamp(t.state.Cursor.Col, 0, utf8.RuneCountInString(cur))
+
+	if col < utf8.RuneCountInString(cur) {
+		prefix, suffix := splitAtCol(cur, col)
+		_, rest := splitAtCol(suffix, 1)
+		s.Content[line] = prefix + rest
+		t.reflow(doc, s)
+		return
+	}
+	if line+1 >= len(s.Content) {
+		return
+	}
+	s.Content[line] = cur + s.Content[line+1]
+	s.Content = append(s.Content[:line+1], s.Content[line+2:]...)
+	t.reflow(doc, s)
+}
+
+func (t *TextTool) deleteWordBackward(doc *model.Document) {
+	s := t.Shape(doc)
+	if s == nil {
+		return
+	}
+	line := clamp(t.state.Cursor.Line, 0, len(s.Content)-1)
+	cur := s.Content[line]
+	col := clamp(t.state.Cursor.Col, 0, utf8.RuneCountInString(cur))
+	if col == 0 {
+		t.backspace(doc)
+		return
+	}
+	runes := []rune(cur)
+	i := col
+	for i > 0 && runes[i-1] == ' ' {
+		i--
+	}
+	for i > 0 && runes[i-1] != ' ' {
+		i--
+	}
+	s.Content[line] = string(runes[:i]) + string(runes[col:])
+	t.state.Cursor = model.TextCursor{Line: line, Col: i}
+	t.reflow(doc, s)
+}
+
+func (t *TextTool) moveLeft(doc *model.Document) {
+	s := t.Shape(doc)
+	if s == nil {
+		return
+	}
+	if t.state.Cursor.Col > 0 {
+		t.state.Cursor.Col--
+		return
+	}
+	if t.state.Cursor.Line > 0 {
+		t.state.Cursor.Line--
+		t.moveToLineEnd(doc)
+	}
+}
+
+func (t *TextTool) moveRight(doc *model.Document) {
+	s := t.Shape(doc)
+	if s == nil {
+		return
+	}
+	if t.state.Cursor.Col < utf8.RuneCountInString(s.Content[t.state.Cursor.Line]) {
+		t.state.Cursor.Col++
+		return
+	}
+	if t.state.Cursor.Line < len(s.Content)-1 {
+		t.state.Cursor.Line++
+		t.state.Cursor.Col = 0
+	}
+}
+
+func (t *TextTool) moveVertical(doc *model.Document, delta int) {
+	s := t.Shape(doc)
+	if s == nil {
+		return
+	}
+	line := clamp(t.state.Cursor.Line+delta, 0, len(s.Content)-1)
+	col := t.state.Cursor.Col
+	if col > utf8.RuneCountInString(s.Content[line]) {
+		col = utf8.RuneCountInString(s.Content[line])
+	}
+	t.state.Cursor = model.TextCursor{Line: line, Col: col}
+}
+
+func (t *TextTool) moveToLineStart() { t.state.Cursor.Col = 0 }
+
+func (t *TextTool) moveToLineEnd(doc *model.Document) {
+	s := t.Shape(doc)
+	if s == nil || t.state.Cursor.Line >= len(s.Content) {
+		return
+	}
+	t.state.Cursor.Col = utf8.RuneCountInString(s.Content[t.state.Cursor.Line])
+}
+
+func (t *TextTool) placeCaretAtEnd(doc *model.Document) {
+	s := t.Shape(doc)
+	if s == nil || len(s.Content) == 0 {
+		t.state.Cursor = model.TextCursor{}
+		return
+	}
+	line := len(s.Content) - 1
+	t.state.Cursor = model.TextCursor{Line: line, Col: utf8.RuneCountInString(s.Content[line])}
+}
+
+// reflow keeps the caret inside the content and grows the shape to fit what was
+// typed (FR-TEXT-04).
+func (t *TextTool) reflow(doc *model.Document, s *model.Shape) {
+	if len(s.Content) == 0 {
+		s.Content = []string{""}
+	}
+	t.state.Cursor.Line = clamp(t.state.Cursor.Line, 0, len(s.Content)-1)
+	t.state.Cursor.Col = clamp(t.state.Cursor.Col, 0, utf8.RuneCountInString(s.Content[t.state.Cursor.Line]))
+	s.GrowToFitText()
+	doc.Dirty = true
+}
+
+func clamp(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// splitAtCol splits s at the given rune column.
+func splitAtCol(s string, col int) (prefix, suffix string) {
+	if col <= 0 {
+		return "", s
+	}
+	n := 0
+	for i := range s {
+		if n == col {
+			return s[:i], s[i:]
+		}
+		if s[i]&0xC0 != 0x80 { // only count rune starts, not continuations
+			n++
+		}
+	}
+	return s, ""
+}
+
+// printable reports whether key is text that should be inserted verbatim.
+func printable(key string) bool {
+	if key == "" {
+		return false
+	}
+	r, size := utf8.DecodeRuneInString(key)
+	if size != len(key) {
+		return false
+	}
+	if r < 0x20 || r == 0x7f {
+		return false
+	}
+	return r != utf8.RuneError
+}
+
+// topShapeAt returns the topmost visible shape containing the point, preferring
+// higher ZIndex and, on ties, the most recently added shape.
+func topShapeAt(doc *model.Document, x, y int) *model.Shape {
+	var best *model.Shape
+	for i := range doc.Shapes {
+		s := &doc.Shapes[i]
+		if s.Hidden || !s.ContainsPoint(x, y) {
+			continue
+		}
+		if best == nil || s.ZIndex >= best.ZIndex {
+			best = s
+		}
+	}
+	return best
+}
