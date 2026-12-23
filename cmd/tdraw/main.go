@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -16,6 +17,10 @@ import (
 	"github.com/juan/tdraw/internal/render"
 	"github.com/juan/tdraw/internal/tools"
 )
+
+// doubleClickWindow is the maximum gap between two clicks at the same cell for
+// them to count as a double-click.
+const doubleClickWindow = 400 * time.Millisecond
 
 var (
 	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
@@ -40,23 +45,23 @@ const (
 )
 
 type appModel struct {
-	doc      *model.Document
-	cv       *canvas.Canvas
-	renderer *render.Renderer
-	tm       *tools.ToolManager
-	rect     *tools.RectTool
-	sel      *tools.SelectTool
-	text     *tools.TextTool
-	pencil   *tools.PencilTool
-	eraser   *tools.EraserTool
-	fill     *tools.FillTool
-	conn     *tools.ConnectorTool
-	diamond  *tools.DiamondTool
-	circle   *tools.CircleTool
+	doc           *model.Document
+	cv            *canvas.Canvas
+	renderer      *render.Renderer
+	tm            *tools.ToolManager
+	rect          *tools.RectTool
+	sel           *tools.SelectTool
+	text          *tools.TextTool
+	pencil        *tools.PencilTool
+	eraser        *tools.EraserTool
+	fill          *tools.FillTool
+	conn          *tools.ConnectorTool
+	diamond       *tools.DiamondTool
+	circle        *tools.CircleTool
 	parallelogram *tools.ParallelogramTool
-	figlet   *tools.FigletTool
-	history  *history.History
-	help     *HelpOverlay
+	figlet        *tools.FigletTool
+	history       *history.History
+	help          *HelpOverlay
 
 	winW, winH     int
 	mouseX, mouseY int
@@ -64,10 +69,21 @@ type appModel struct {
 
 	// Figlet text entry: a click with the figlet tool places the banner anchor,
 	// typed keys fill figletBuf, Enter converts it to a banner shape.
+	// figletEditID is the shape being re-edited via double-click (replaced on
+	// Enter); empty when composing a new banner.
 	figletPending bool
 	figletBuf     string
 	figletX       int
 	figletY       int
+	figletEditID  string
+
+	// Double-click detection for editing figlet banners in select mode.
+	lastClickTime time.Time
+	lastClickX    int
+	lastClickY    int
+
+	// confirmQuit asks the user to confirm quitting with unsaved changes.
+	confirmQuit bool
 
 	err      string
 	quitting bool
@@ -76,23 +92,23 @@ type appModel struct {
 func initialModel() *appModel {
 	doc := model.NewDocument()
 	m := &appModel{
-		doc:      doc,
-		renderer: render.NewRenderer(),
-		winW:     80,
-		winH:     24,
-		sel:      tools.NewSelectTool(),
-		rect:     tools.NewRectTool(),
-		text:     tools.NewTextTool(),
-		pencil:   tools.NewPencilTool(),
-		eraser:   tools.NewEraserTool(),
-		fill:     tools.NewFillTool(),
-		conn:     tools.NewConnectorTool(),
-		diamond:  tools.NewDiamondTool(),
-		circle:   tools.NewCircleTool(),
+		doc:           doc,
+		renderer:      render.NewRenderer(),
+		winW:          80,
+		winH:          24,
+		sel:           tools.NewSelectTool(),
+		rect:          tools.NewRectTool(),
+		text:          tools.NewTextTool(),
+		pencil:        tools.NewPencilTool(),
+		eraser:        tools.NewEraserTool(),
+		fill:          tools.NewFillTool(),
+		conn:          tools.NewConnectorTool(),
+		diamond:       tools.NewDiamondTool(),
+		circle:        tools.NewCircleTool(),
 		parallelogram: tools.NewParallelogramTool(),
-		figlet:   tools.NewFigletTool(),
-		history:  history.New(100),
-		help:     NewHelpOverlay(),
+		figlet:        tools.NewFigletTool(),
+		history:       history.New(100),
+		help:          NewHelpOverlay(),
 	}
 	m.tm = tools.NewToolManager(m.sel, m.rect, m.text, m.pencil, m.eraser, m.fill, m.conn, m.diamond, m.circle, m.parallelogram, m.figlet)
 	m.cv = canvas.NewCanvas(doc, doc.Width, doc.Height)
@@ -167,11 +183,37 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "q", "ctrl+c":
+		// Quitting with unsaved changes asks for confirmation first; a second
+		// q (or y) confirms.
+		if m.doc.Dirty && !m.confirmQuit {
+			m.confirmQuit = true
+			m.err = "Unsaved changes — press q (or y) again to quit, Esc to keep drawing"
+			return m, nil
+		}
 		m.quitting = true
 		return m, tea.Quit
+	case "y":
+		if m.confirmQuit {
+			m.quitting = true
+			return m, tea.Quit
+		}
+	case "n", "escape":
+		if m.confirmQuit {
+			m.confirmQuit = false
+			m.err = ""
+			return m, nil
+		}
 	case "?":
 		m.help.Toggle()
 		m.err = ""
+		return m, nil
+	case "m":
+		model.SetASCIIOnly(!model.ASCIIOnly())
+		if model.ASCIIOnly() {
+			m.err = "Drawing mode: pure ASCII (32-127)"
+		} else {
+			m.err = "Drawing mode: extended glyphs"
+		}
 		return m, nil
 	case "home":
 		m.cv.SetViewport(0, 0)
@@ -206,6 +248,8 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		if err := fileio.Save(path, m.doc); err != nil {
 			m.err = fmt.Sprintf("Save failed: %v", err)
 		} else {
+			m.doc.Dirty = false
+			m.confirmQuit = false
 			m.err = fmt.Sprintf("Saved to %s", path)
 		}
 		return m, nil
@@ -216,8 +260,10 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		if err != nil {
 			m.err = fmt.Sprintf("Load failed: %v", err)
 		} else {
+			doc.Dirty = false
 			m.doc = doc
 			m.cv = canvas.NewCanvas(doc, 200, 100)
+			m.confirmQuit = false
 			m.err = fmt.Sprintf("Loaded %s", path)
 		}
 		return m, nil
@@ -262,15 +308,29 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// isDoubleClick reports whether the previous press was within the double-click
+// window at the same world cell.
+func (m *appModel) isDoubleClick(x, y int) bool {
+	return time.Since(m.lastClickTime) <= doubleClickWindow &&
+		m.lastClickX == x && m.lastClickY == y && !m.lastClickTime.IsZero()
+}
+
+// startFigletEdit re-opens an existing banner for editing: the composer takes
+// over with the banner's source text, and Enter replaces the shape in place.
+func (m *appModel) startFigletEdit(s *model.Shape) {
+	m.figletPending = true
+	m.figletBuf = s.Source
+	m.figletX, m.figletY = s.X, s.Y
+	m.figletEditID = s.ID
+	m.err = fmt.Sprintf("Editing figlet %q — Enter to update, Esc to cancel", s.Source)
+}
+
 // handleFigletKey processes keys while a figlet banner is being composed.
 // Printable keys append to the buffer, backspace deletes, Enter generates the
-// banner, Escape cancels, and Tab cycles the font.
+// banner, Escape cancels, and Tab cycles the font. The preview re-renders on
+// every keystroke and font change, so font cycling is immediate.
 func (m *appModel) handleFigletKey(key string) (tea.Model, tea.Cmd) {
-	ft, ok := m.tm.Active().(*tools.FigletTool)
-	if !ok {
-		m.figletPending = false
-		return m, nil
-	}
+	ft := m.figlet
 	switch key {
 	case "ctrl+c":
 		m.figletPending = false
@@ -278,6 +338,12 @@ func (m *appModel) handleFigletKey(key string) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "enter":
 		if m.figletBuf != "" {
+			// Replacing an existing banner (double-click edit) removes the old
+			// shape first so the edit updates it in place.
+			if m.figletEditID != "" {
+				m.doc.RemoveShape(m.figletEditID)
+				m.figletEditID = ""
+			}
 			m.figlet.GenerateAt(m.figletBuf, m.figletX, m.figletY, m.doc)
 			m.cv.EnsureSize()
 			m.err = fmt.Sprintf("Generated %q banner (font: %s)", m.figletBuf, ft.FontName())
@@ -290,6 +356,7 @@ func (m *appModel) handleFigletKey(key string) (tea.Model, tea.Cmd) {
 	case "escape", "esc":
 		m.figletPending = false
 		m.figletBuf = ""
+		m.figletEditID = ""
 		m.err = "Figlet cancelled"
 		return m, nil
 	case "backspace":
@@ -364,12 +431,24 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if evt.Type == tools.MousePress && evt.Button == 0 {
 			m.figletBuf = ""
 			m.figletX, m.figletY = wx, wy
+			m.figletEditID = ""
 			m.figletPending = true
 			m.err = fmt.Sprintf("Figlet at (%d,%d): type text, Enter to generate, Esc to cancel (font: %s, Tab to cycle)",
 				wx, wy, ft.FontName())
 		}
 		return m, nil
 	}
+
+	// Double-clicking a figlet banner in select mode re-opens it for editing.
+	if evt.Type == tools.MousePress && evt.Button == 0 &&
+		active.Key() == m.sel.Key() && m.isDoubleClick(wx, wy) {
+		if s := tools.HitTest(m.doc, wx, wy); s != nil && s.Source != "" {
+			m.startFigletEdit(s)
+			return m, nil
+		}
+	}
+	m.lastClickTime = time.Now()
+	m.lastClickX, m.lastClickY = wx, wy
 
 	stroking := m.pencil.IsDrawing() || m.eraser.IsDrawing()
 	active.HandleMouse(evt, m.doc)
@@ -394,15 +473,29 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// A drag finished with the rectangle tool hands the new shape over to the
-	// select tool so it can be moved right away.
+	// A drag finished with a shape tool hands the new shape over to the select
+	// tool so it can be moved or resized right away.
 	if s := m.rect.TakeCreated(); s != nil {
-		// Make sure the new shape is inside the scrollable canvas.
-		m.cv.EnsureSize()
-		m.tm.SetActive(m.sel.Key(), m.doc)
-		m.sel.SetSelected(s.ID)
+		m.handOffToSelect(s)
+	}
+	if s := m.diamond.TakeCreated(); s != nil {
+		m.handOffToSelect(s)
+	}
+	if s := m.circle.TakeCreated(); s != nil {
+		m.handOffToSelect(s)
+	}
+	if s := m.parallelogram.TakeCreated(); s != nil {
+		m.handOffToSelect(s)
 	}
 	return m, nil
+}
+
+// handOffToSelect selects a freshly created shape and switches to the select
+// tool so it can be moved or resized immediately.
+func (m *appModel) handOffToSelect(s *model.Shape) {
+	m.cv.EnsureSize()
+	m.tm.SetActive(m.sel.Key(), m.doc)
+	m.sel.SetSelected(s.ID)
 }
 
 // activeToolError returns the error message of the active tool, if any.
@@ -469,12 +562,17 @@ func (m *appModel) View() string {
 	// Connectors are drawn on top of the shapes they link.
 	m.renderer.RenderConnectors(buf, shifted)
 	m.paintConnectorPreview(buf)
-	if p := m.rect.Preview(); p != nil {
+	// Live preview of any shape tool's in-progress drag.
+	for _, p := range []*model.Shape{m.rect.Preview(), m.diamond.Preview(), m.circle.Preview(), m.parallelogram.Preview()} {
+		if p == nil {
+			continue
+		}
 		preview := p.Clone()
 		preview.X -= m.cv.ViewportX
 		preview.Y -= m.cv.ViewportY
 		m.renderer.RenderShape(buf, preview, true)
 	}
+	m.paintFigletPreview(buf)
 	m.paintTextCursor(buf)
 
 	var sb strings.Builder
@@ -506,13 +604,80 @@ func (m *appModel) selectedID() string {
 // paintSelectionHandles marks the resize handle (bottom-right corner) of the
 // selected shape so it is visible and grabbable with the select tool.
 func (m *appModel) paintSelectionHandles(buf *render.CellBuffer, shifted *model.Document) {
+	handle := '◆'
+	if model.ASCIIOnly() {
+		handle = '+'
+	}
 	for i := range shifted.Shapes {
 		s := &shifted.Shapes[i]
 		if s.ID != m.selectedID() || s.Hidden {
 			continue
 		}
 		hx, hy := s.X+s.Width-1, s.Y+s.Height-1
-		buf.Set(hx, hy, render.Cell{Rune: '◆', FGColor: render.ColorSelectionHandle})
+		buf.Set(hx, hy, render.Cell{Rune: handle, FGColor: render.ColorSelectionHandle})
+	}
+}
+
+// paintFigletPreview draws a live preview of the banner being composed: a
+// dashed placeholder box sized to the current text, with the banner rendered
+// inside it. It re-renders on every keystroke and on font changes, so cycling
+// fonts gives immediate visual feedback.
+func (m *appModel) paintFigletPreview(buf *render.CellBuffer) {
+	if !m.figletPending {
+		return
+	}
+	dash := '·'
+	if model.ASCIIOnly() {
+		dash = '.'
+	}
+
+	// The preview shows what has been typed; before the first keystroke it
+	// shows a placeholder so the anchor position is visible.
+	previewText := m.figletBuf
+	placeholder := previewText == ""
+	if placeholder {
+		previewText = "text"
+	}
+
+	banner := m.figlet.Generate(previewText)
+	lines := strings.Split(banner, "\n")
+	w := 0
+	for _, l := range lines {
+		if lw := lipgloss.Width(l); lw > w {
+			w = lw
+		}
+	}
+
+	x0 := m.figletX - m.cv.ViewportX - 1
+	y0 := m.figletY - m.cv.ViewportY - 1
+	h := len(lines) + 2
+	w += 2
+
+	// Dashed placeholder box around the preview.
+	dashCell := render.Cell{Rune: dash, FGColor: render.ColorSelectionHandle}
+	for x := x0; x < x0+w; x++ {
+		if (x-x0)%2 == 0 {
+			buf.Set(x, y0, dashCell)
+			buf.Set(x, y0+h-1, dashCell)
+		}
+	}
+	for y := y0; y < y0+h; y++ {
+		if (y-y0)%2 == 0 {
+			buf.Set(x0, y, dashCell)
+			buf.Set(x0+w-1, y, dashCell)
+		}
+	}
+
+	// The banner itself: dimmed while it is just the placeholder, in the
+	// banner colour once real text has been typed.
+	fg := "240"
+	if !placeholder {
+		fg = "205"
+	}
+	for i, l := range lines {
+		for j, r := range []rune(l) {
+			buf.Set(x0+1+j, y0+1+i, render.Cell{Rune: r, FGColor: fg})
+		}
 	}
 }
 
@@ -684,8 +849,16 @@ func (m *appModel) statusBar(cw int) string {
 		extra += fmt.Sprintf(" | text %dx%d align:%s", s.Width, s.Height, s.TextAlign)
 		hint = "type to edit, enter newline, esc done, ctrl+l align, ctrl+c quit"
 	}
-	line := fmt.Sprintf(" %s | %d,%d | shapes:%d%s | %s ",
-		tool, m.mouseX, m.mouseY, len(m.doc.Shapes), extra, hint)
+	mode := "ext"
+	if model.ASCIIOnly() {
+		mode = "ascii"
+	}
+	dirty := ""
+	if m.doc.Dirty {
+		dirty = "*"
+	}
+	line := fmt.Sprintf(" %s%s | %s | %d,%d | shapes:%d%s | %s ",
+		tool, dirty, mode, m.mouseX, m.mouseY, len(m.doc.Shapes), extra, hint)
 	if m.err != "" {
 		line = m.err
 	}

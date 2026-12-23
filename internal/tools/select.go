@@ -20,19 +20,19 @@ type SelectTool struct {
 	moved    bool
 
 	// drag-select rectangle (in world coords)
-	selecting   bool
-	selStartX   int
-	selStartY   int
-	selEndX     int
-	selEndY     int
+	selecting bool
+	selStartX int
+	selStartY int
+	selEndX   int
+	selEndY   int
 
 	// resize drag state (bottom-right corner handle)
-	resizing      bool
-	resizeID      string
-	resizeStartX  int
-	resizeStartY  int
-	resizeStartW  int
-	resizeStartH  int
+	resizing     bool
+	resizeID     string
+	resizeStartX int
+	resizeStartY int
+	resizeStartW int
+	resizeStartH int
 }
 
 // NewSelectTool creates a select tool.

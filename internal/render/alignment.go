@@ -34,7 +34,7 @@ func (r *Renderer) RenderAlignmentGuides(buf *CellBuffer, selectedID string, doc
 		}
 
 		// Vertical guides (x positions)
-		for _, ox := range []int{other.X, other.X + other.Width / 2, other.X + other.Width - 1} {
+		for _, ox := range []int{other.X, other.X + other.Width/2, other.X + other.Width - 1} {
 			if abs(ox-sel.X) <= 3 || abs(ox-(sel.X+sel.Width-1)) <= 3 || abs(ox-(sel.X+sel.Width/2)) <= 3 {
 				guides = append(guides, guide{'v', ox,
 					min(sel.Y-5, other.Y-5), max(sel.Y+sel.Height+5, other.Y+other.Height+5)})
@@ -42,7 +42,7 @@ func (r *Renderer) RenderAlignmentGuides(buf *CellBuffer, selectedID string, doc
 		}
 
 		// Horizontal guides (y positions)
-		for _, oy := range []int{other.Y, other.Y + other.Height / 2, other.Y + other.Height - 1} {
+		for _, oy := range []int{other.Y, other.Y + other.Height/2, other.Y + other.Height - 1} {
 			if abs(oy-sel.Y) <= 3 || abs(oy-(sel.Y+sel.Height-1)) <= 3 || abs(oy-(sel.Y+sel.Height/2)) <= 3 {
 				guides = append(guides, guide{'h', oy,
 					min(sel.X-5, other.X-5), max(sel.X+sel.Width+5, other.X+other.Width+5)})
@@ -54,13 +54,13 @@ func (r *Renderer) RenderAlignmentGuides(buf *CellBuffer, selectedID string, doc
 	for _, g := range guides {
 		if g.axis == 'v' {
 			for y := g.start; y <= g.end; y++ {
-				if (y%2) == 0 { // dashed pattern
+				if (y % 2) == 0 { // dashed pattern
 					buf.Set(g.pos, y, Cell{Rune: '┊', FGColor: ColorGuide})
 				}
 			}
 		} else {
 			for x := g.start; x <= g.end; x++ {
-				if (x%2) == 0 {
+				if (x % 2) == 0 {
 					buf.Set(x, g.pos, Cell{Rune: '┈', FGColor: ColorGuide})
 				}
 			}

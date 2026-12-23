@@ -29,6 +29,9 @@ type Shape struct {
 	Locked      bool              `json:"locked"`
 	Hidden      bool              `json:"hidden"`
 	ZIndex      int               `json:"zIndex"`
+	// Source records the text a FIGlet banner was generated from, so a banner
+	// can be re-edited (double-click in select mode). Empty for other shapes.
+	Source string `json:"source,omitempty"`
 }
 
 // NewShape creates a new shape with a generated UUID.

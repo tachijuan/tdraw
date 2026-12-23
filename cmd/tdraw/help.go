@@ -1,18 +1,29 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
 )
 
 var (
-	helpStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("63")).Padding(1, 2)
+	helpStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("63")).Padding(0, 1)
 	helpTitle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
 	helpKey      = lipgloss.NewStyle().Foreground(lipgloss.Color("78")).Bold(true)
 	helpDesc     = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
 	helpCategory = lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Italic(true)
 )
+
+// entry is one key/description pair in the help overlay.
+type entry struct {
+	key  string
+	desc string
+}
+
+// entryKeyWidth is the fixed column width of the key column, so descriptions
+// line up in a clean grid.
+const entryKeyWidth = 12
 
 // HelpOverlay displays keyboard shortcuts and tool information.
 type HelpOverlay struct {
@@ -34,72 +45,87 @@ func (h *HelpOverlay) Visible() bool {
 	return h.visible
 }
 
-// Render draws the help overlay.
+// formatEntry renders one aligned "key  description" line.
+func formatEntry(e entry) string {
+	return helpKey.Render(fmt.Sprintf("%-*s", entryKeyWidth, e.key)) + helpDesc.Render(e.desc)
+}
+
+// column renders a list of entries under a category heading.
+func column(title string, entries []entry) string {
+	var sb strings.Builder
+	sb.WriteString(helpCategory.Render(title) + "\n")
+	for _, e := range entries {
+		sb.WriteString(formatEntry(e))
+		sb.WriteString("\n")
+	}
+	return sb.String()
+}
+
+// Render draws the help overlay as a compact two-column grid.
 func (h *HelpOverlay) Render() string {
 	if !h.visible {
 		return ""
 	}
 
-	var sb strings.Builder
-	sb.WriteString(helpTitle.Render("tdraw - ASCII Drawing Tool\n\n"))
+	left := strings.Join([]string{
+		column("Tools", []entry{
+			{"v", "select/move/resize"},
+			{"r", "rectangle"},
+			{"t", "text box"},
+			{"w", "diamond"},
+			{"o", "circle"},
+			{"l", "parallelogram"},
+			{"p", "pencil"},
+			{"e", "eraser"},
+			{"f", "fill"},
+			{"c", "connector"},
+			{"g", "figlet banner"},
+		}),
+		column("Select mode", []entry{
+			{"drag shape", "move it"},
+			{"drag +", "resize (corner)"},
+			{"arrows", "nudge shape"},
+			{"drag empty", "box-select"},
+			{"shift+click", "add to selection"},
+			{"shift+G/U", "group/ungroup"},
+			{"shift+F", "focus mode"},
+			{"dbl-click", "edit figlet"},
+			{"del/bksp", "delete selected"},
+		}),
+	}, "\n")
 
-	sb.WriteString(helpCategory.Render("Tools:\n"))
-	sb.WriteString(helpKey.Render("  v") + helpDesc.Render(" Select tool (move, resize, delete)\n"))
-	sb.WriteString(helpKey.Render("  r") + helpDesc.Render(" Rectangle tool\n"))
-	sb.WriteString(helpKey.Render("  t") + helpDesc.Render(" Text tool\n"))
-	sb.WriteString(helpKey.Render("  p") + helpDesc.Render(" Pencil tool\n"))
-	sb.WriteString(helpKey.Render("  e") + helpDesc.Render(" Eraser tool\n"))
-	sb.WriteString(helpKey.Render("  f") + helpDesc.Render(" Fill tool\n"))
-	sb.WriteString(helpKey.Render("  c") + helpDesc.Render(" Connector tool\n"))
-	sb.WriteString(helpKey.Render("  w") + helpDesc.Render(" Diamond tool\n"))
-	sb.WriteString(helpKey.Render("  o") + helpDesc.Render(" Circle tool\n"))
-	sb.WriteString(helpKey.Render("  l") + helpDesc.Render(" Parallelogram tool\n"))
-	sb.WriteString(helpKey.Render("  g") + helpDesc.Render(" Figlet banner tool\n"))
-	sb.WriteString("\n")
+	right := strings.Join([]string{
+		column("Files & edit", []entry{
+			{"ctrl+s", "save (.tdraw)"},
+			{"ctrl+o", "open"},
+			{"ctrl+e", "export text"},
+			{"ctrl+z", "undo"},
+			{"ctrl+y", "redo"},
+			{"esc", "cancel/deselect"},
+			{"q", "quit (asks if dirty)"},
+		}),
+		column("Tool keys", []entry{
+			{"[/]", "pencil: char"},
+			{"b", "rect: border style"},
+			{"h", "rect: shadow"},
+			{"ctrl+l", "text: alignment"},
+			{"d", "connector: style"},
+			{"s", "connector: router"},
+			{"a", "connector: arrows"},
+			{"tab", "figlet: font"},
+		}),
+		column("View & mode", []entry{
+			{"arrows/pg", "scroll viewport"},
+			{"home", "reset viewport"},
+			{"m", "ascii/extended mode"},
+			{"?", "this help"},
+		}),
+	}, "\n")
 
-	sb.WriteString(helpCategory.Render("Select Tool:\n"))
-	sb.WriteString(helpKey.Render("  Drag shape") + helpDesc.Render(" Move it\n"))
-	sb.WriteString(helpKey.Render("  Drag ◆") + helpDesc.Render(" Resize from bottom-right corner\n"))
-	sb.WriteString(helpKey.Render("  Drag empty") + helpDesc.Render(" Box-select shapes\n"))
-	sb.WriteString(helpKey.Render("  Arrows") + helpDesc.Render(" Nudge selected shape\n"))
-	sb.WriteString(helpKey.Render("  Shift+G") + helpDesc.Render(" Group selected shapes\n"))
-	sb.WriteString(helpKey.Render("  Shift+U") + helpDesc.Render(" Ungroup\n"))
-	sb.WriteString(helpKey.Render("  Shift+F") + helpDesc.Render(" Focus mode (hide others)\n"))
-	sb.WriteString(helpKey.Render("  Delete") + helpDesc.Render(" Delete selected\n"))
-	sb.WriteString("\n")
+	body := lipgloss.JoinHorizontal(lipgloss.Top,
+		lipgloss.NewStyle().Width(34).Render(left),
+		lipgloss.NewStyle().Width(34).Render(right),
+	)
 
-	sb.WriteString(helpCategory.Render("Navigation:\n"))
-	sb.WriteString(helpKey.Render("  Arrows") + helpDesc.Render(" Scroll viewport\n"))
-	sb.WriteString(helpKey.Render("  PgUp/PgDn") + helpDesc.Render(" Page scroll\n"))
-	sb.WriteString(helpKey.Render("  Shift+Arrows") + helpDesc.Render(" Fast scroll\n"))
-	sb.WriteString(helpKey.Render("  Home") + helpDesc.Render(" Reset viewport\n"))
-	sb.WriteString("\n")
-
-	sb.WriteString(helpCategory.Render("File Operations:\n"))
-	sb.WriteString(helpKey.Render("  Ctrl+S") + helpDesc.Render(" Save drawing\n"))
-	sb.WriteString(helpKey.Render("  Ctrl+O") + helpDesc.Render(" Open drawing\n"))
-	sb.WriteString(helpKey.Render("  Ctrl+E") + helpDesc.Render(" Export to text\n"))
-	sb.WriteString("\n")
-
-	sb.WriteString(helpCategory.Render("Edit:\n"))
-	sb.WriteString(helpKey.Render("  Ctrl+Z") + helpDesc.Render(" Undo\n"))
-	sb.WriteString(helpKey.Render("  Ctrl+Y") + helpDesc.Render(" Redo\n"))
-	sb.WriteString(helpKey.Render("  Escape") + helpDesc.Render(" Cancel/Deselect\n"))
-	sb.WriteString("\n")
-
-	sb.WriteString(helpCategory.Render("Tool Keys (when that tool is active):\n"))
-	sb.WriteString(helpKey.Render("  [ ]") + helpDesc.Render(" Pencil: cycle draw character\n"))
-	sb.WriteString(helpKey.Render("  Ctrl+L") + helpDesc.Render(" Text: cycle alignment\n"))
-	sb.WriteString(helpKey.Render("  d") + helpDesc.Render(" Connector: cycle line style\n"))
-	sb.WriteString(helpKey.Render("  s") + helpDesc.Render(" Connector: switch router\n"))
-	sb.WriteString(helpKey.Render("  a") + helpDesc.Render(" Connector: toggle arrows\n"))
-	sb.WriteString(helpKey.Render("  b") + helpDesc.Render(" Rectangle: cycle border style\n"))
-	sb.WriteString(helpKey.Render("  h") + helpDesc.Render(" Rectangle: toggle shadow\n"))
-	sb.WriteString(helpKey.Render("  Tab") + helpDesc.Render(" Figlet: cycle font\n"))
-	sb.WriteString("\n")
-
-	sb.WriteString(helpKey.Render("  ?") + helpDesc.Render(" Toggle this help\n"))
-	sb.WriteString(helpKey.Render("  q") + helpDesc.Render(" Quit\n"))
-
-	return helpStyle.Render(sb.String())
+	return helpStyle.Render(helpTitle.Render(" tdraw help  (press ? to close) ") + "\n\n" + body)
 }

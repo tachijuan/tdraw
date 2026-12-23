@@ -24,10 +24,10 @@ type Tool interface {
 
 // MouseEvent describes a mouse interaction.
 type MouseEvent struct {
-	Type    MouseEventType
-	X       int // world coordinates
-	Y       int
-	Button  int // 0=left, 1=middle, 2=right
+	Type   MouseEventType
+	X      int // world coordinates
+	Y      int
+	Button int // 0=left, 1=middle, 2=right
 }
 
 // MouseEventType enumerates mouse event types.
@@ -42,8 +42,8 @@ const (
 
 // ToolManager manages the active tool and tool switching.
 type ToolManager struct {
-	tools map[string]Tool
-	order []string
+	tools  map[string]Tool
+	order  []string
 	active Tool
 }
 

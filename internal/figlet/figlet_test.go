@@ -133,7 +133,7 @@ func TestRenderNilFont(t *testing.T) {
 
 func TestFontHeights(t *testing.T) {
 	tests := []struct {
-		fontName string
+		fontName  string
 		minHeight int
 	}{
 		{"Standard", 6},

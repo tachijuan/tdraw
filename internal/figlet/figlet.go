@@ -17,8 +17,8 @@ type Font struct {
 var (
 	// Standard font - the classic FIGlet font
 	Standard = &Font{
-		Name: "Standard",
-		Height: 6,
+		Name:     "Standard",
+		Height:   6,
 		Comments: "Standard FIGlet font",
 		Letters: map[rune][]string{
 			'A': {"    #    ", "   # #   ", "  #   #  ", " #     # ", "#######", "       "},
@@ -63,8 +63,8 @@ var (
 
 	// Small font - smaller version
 	Small = &Font{
-		Name: "Small",
-		Height: 4,
+		Name:     "Small",
+		Height:   4,
 		Comments: "Small FIGlet font",
 		Letters: map[rune][]string{
 			'A': {" ## ", "#  #", "####", "#  #", "    "},
@@ -109,8 +109,8 @@ var (
 
 	// Big font
 	Big = &Font{
-		Name: "Big",
-		Height: 8,
+		Name:     "Big",
+		Height:   8,
 		Comments: "Big FIGlet font",
 		Letters: map[rune][]string{
 			'A': {"     #     ", "    # #    ", "   #   #   ", "  #     #  ", " #       # ", "###########", "         # "},
@@ -155,8 +155,8 @@ var (
 
 	// Shadow font
 	Shadow = &Font{
-		Name: "Shadow",
-		Height: 6,
+		Name:     "Shadow",
+		Height:   6,
 		Comments: "Shadow FIGlet font",
 		Letters: map[rune][]string{
 			'A': {"    #    ", "   # #   ", "  #   #  ", " #     # ", "#######", "       "},
@@ -201,8 +201,8 @@ var (
 
 	// Banner3 font
 	Banner3 = &Font{
-		Name: "Banner3",
-		Height: 7,
+		Name:     "Banner3",
+		Height:   7,
 		Comments: "Banner3 FIGlet font",
 		Letters: map[rune][]string{
 			'A': {"   AA   ", "  AAAA  ", " AA  AA ", "AAAAAAA", "AA   AA", "AA   AA", "       "},

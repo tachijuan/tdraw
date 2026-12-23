@@ -1,18 +1,24 @@
 package render
 
 import (
+	"math"
+
 	"github.com/juan/tdraw/internal/model"
 )
 
-// renderAdvancedShape draws diamond, circle, ellipse, and parallelogram shapes.
+// renderAdvancedShape draws diamond, circle, ellipse, and parallelogram
+// outlines inside the shape's bounding box.
 func (r *Renderer) renderAdvancedShape(buf *CellBuffer, shape *model.Shape, fg string) {
 	if shape.BorderStyle == model.BorderNone {
 		return
 	}
 
 	x0, y0, w, h := shape.Bounds()
+	if w <= 0 || h <= 0 {
+		return
+	}
 	bc := model.BorderChars(shape.BorderStyle)
-	horiz, vert := bc[4], bc[5]
+	horiz := bc[4]
 
 	put := func(x, y int, rn rune) {
 		buf.Set(x, y, Cell{Rune: rn, FGColor: fg, BGColor: shape.BGColor})
@@ -20,136 +26,142 @@ func (r *Renderer) renderAdvancedShape(buf *CellBuffer, shape *model.Shape, fg s
 
 	switch shape.Type {
 	case model.ShapeDiamond:
-		r.renderDiamond(buf, x0, y0, w, h, horiz, vert, put)
-	case model.ShapeCircle:
-		r.renderCircle(buf, x0, y0, w, h, put)
-	case model.ShapeEllipse:
-		r.renderEllipse(buf, x0, y0, w, h, put)
+		renderDiamondOutline(x0, y0, w, h, horiz, put)
+	case model.ShapeCircle, model.ShapeEllipse:
+		renderEllipseOutline(x0, y0, w, h, put)
 	case model.ShapeParallelogram:
-		r.renderParallelogram(buf, x0, y0, w, h, horiz, vert, put)
+		renderParallelogramOutline(x0, y0, w, h, horiz, put)
 	}
 }
 
-// renderDiamond draws a diamond shape.
-func (r *Renderer) renderDiamond(buf *CellBuffer, x0, y0, w, h int, horiz, vert rune, put func(int, int, rune)) {
-	cx := x0 + w/2
-	cy := y0 + h/2
+// renderDiamondOutline draws a symmetric diamond: the widest row is the
+// vertical centre, the top and bottom rows are single vertices. Edges use '/'
+// and '\' so all four sides read as diagonals; the interior is joined with the
+// border's horizontal character.
+func renderDiamondOutline(x0, y0, w, h int, horiz rune, put func(int, int, rune)) {
+	cx := x0 + (w-1)/2
+	maxHalf := (w - 1) / 2
 
-	// Draw the diamond outline using / and \ characters
 	for row := 0; row < h; row++ {
+		// d = distance of this row from the centre row, 0..h-1.
+		d := 2*row - (h - 1)
+		if d < 0 {
+			d = -d
+		}
+		// half shrinks linearly from maxHalf at the centre to 0 at the tips.
+		// The + (h-1)/2 term rounds to nearest.
+		half := (maxHalf*(h-1-d) + (h-1)/2) / (h - 1)
+		if h == 1 {
+			half = maxHalf
+		}
 		y := y0 + row
-		// Calculate the width at this row
-		distFromCenter := row - cy
-		if distFromCenter < 0 {
-			distFromCenter = -distFromCenter
-		}
-		widthAtRow := w - 2*distFromCenter
-		if widthAtRow < 1 {
-			widthAtRow = 1
+
+		// Upper half slopes out as '/' ... '\'; lower half mirrors.
+		lChar, rChar := '/', '\\'
+		if 2*row > h-1 {
+			lChar, rChar = '\\', '/'
 		}
 
-		startX := cx - widthAtRow/2
-		endX := startX + widthAtRow - 1
-
-		if startX >= x0 && startX <= x0+w-1 {
-			put(startX, y, '/')
-		}
-		if endX >= x0 && endX <= x0+w-1 && endX != startX {
-			put(endX, y, '\\')
+		if half <= 0 {
+			// Vertex row: a single character continuing the edge slope.
+			put(cx, y, lChar)
+			continue
 		}
 
-		// Fill horizontal parts if width is sufficient
-		if widthAtRow > 2 {
-			for x := startX + 1; x < endX; x++ {
-				put(x, y, horiz)
-			}
+		put(cx-half, y, lChar)
+		put(cx+half, y, rChar)
+		// Join the edges with horizontal characters.
+		for x := cx - half + 1; x < cx+half; x++ {
+			put(x, y, horiz)
 		}
 	}
 }
 
-// renderCircle draws a circle shape using ASCII characters.
-func (r *Renderer) renderCircle(buf *CellBuffer, x0, y0, w, h int, put func(int, int, rune)) {
-	cx := float64(x0 + w/2)
-	cy := float64(y0 + h/2)
-	radius := float64(w) / 2.0
-	if float64(h)/2.0 < radius {
-		radius = float64(h) / 2.0
+// renderEllipseOutline draws a smooth, symmetric ellipse inscribed in the
+// bounding box. Each row's half-width comes from the ellipse equation; the
+// boundary character follows how the boundary moves relative to the row above
+// ('/' widening, '\' narrowing, '|' at the sides), and the top and bottom tips
+// get short horizontal caps. The result reads as:
+//
+//	  _____
+//	 /     \
+//	|       |
+//	 \_____/
+func renderEllipseOutline(x0, y0, w, h int, put func(int, int, rune)) {
+	cx := x0 + (w-1)/2
+	halfW := float64(w-1) / 2
+
+	halfAt := func(row int) int {
+		ny := (2*float64(row) - float64(h-1)) / math.Max(1, float64(h-1))
+		v := 1 - ny*ny
+		if v < 0 {
+			v = 0
+		}
+		return int(math.Round(halfW * math.Sqrt(v)))
 	}
 
-	// Draw circle outline using midpoint circle algorithm approximation
-	for y := y0; y < y0+h; y++ {
-		for x := x0; x < x0+w; x++ {
-			dx := float64(x) - cx
-			dy := float64(y) - cy
-			dist := dx*dx + dy*dy
-			radiusSq := radius * radius
+	capW := w / 5
+	if capW < 1 {
+		capW = 1
+	}
 
-			// Check if this cell is on the circle boundary (with some tolerance)
-			if dist >= radiusSq-radius && dist <= radiusSq+radius {
-				put(x, y, 'o')
+	prevHalf := -1
+	for row := 0; row < h; row++ {
+		half := halfAt(row)
+		y := y0 + row
+
+		if half <= 0 {
+			// Tip row: a short horizontal cap.
+			for x := cx - capW/2; x <= cx+capW/2; x++ {
+				put(x, y, '-')
 			}
+			prevHalf = -1
+			continue
 		}
+
+		lChar, rChar := '|', '|'
+		switch {
+		case prevHalf < 0 || half > prevHalf:
+			// Widening downward (upper half): left boundary runs down-left.
+			lChar, rChar = '/', '\\'
+		case half < prevHalf:
+			// Narrowing downward (lower half): mirrored.
+			lChar, rChar = '\\', '/'
+		}
+		put(cx-half, y, lChar)
+		put(cx+half, y, rChar)
+		prevHalf = half
 	}
 }
 
-// renderEllipse draws an ellipse shape.
-func (r *Renderer) renderEllipse(buf *CellBuffer, x0, y0, w, h int, put func(int, int, rune)) {
-	cx := float64(x0 + w/2)
-	cy := float64(y0 + h/2)
-	rx := float64(w) / 2.0
-	ry := float64(h) / 2.0
-
-	// Draw ellipse outline
-	for y := y0; y < y0+h; y++ {
-		for x := x0; x < x0+w; x++ {
-			dx := float64(x) - cx
-			dy := float64(y) - cy
-			// Ellipse equation: (dx/rx)^2 + (dy/ry)^2 = 1
-			value := (dx*dx)/(rx*rx) + (dy*dy)/(ry*ry)
-
-			// Check if this cell is on the ellipse boundary (with tolerance)
-			if value >= 0.9 && value <= 1.1 {
-				put(x, y, 'o')
-			}
-		}
-	}
-}
-
-// renderParallelogram draws a parallelogram shape.
-func (r *Renderer) renderParallelogram(buf *CellBuffer, x0, y0, w, h int, horiz, vert rune, put func(int, int, rune)) {
-	skew := w / 4 // Amount of horizontal skew
-	if skew < 1 {
-		skew = 1
+// renderParallelogramOutline draws a parallelogram with strictly parallel
+// sides: horizontal top and bottom edges offset by `skew`, and two slanted
+// edges that both shift right by the same amount over the same number of rows,
+// so they are parallel by construction. The top edge sits `skew` cells to the
+// right of the bottom edge.
+func renderParallelogramOutline(x0, y0, w, h int, horiz rune, put func(int, int, rune)) {
+	skew := h - 1 // 45-degree slant; zero for a single-row box
+	if skew < 0 {
+		skew = 0
 	}
 
-	// Draw top and bottom edges (skewed)
+	// Top edge is shifted right by skew; bottom edge is not.
 	for x := 0; x < w; x++ {
-		topX := x0 + x + skew
-		botX := x0 + x
-
-		if topX < x0+w {
-			put(topX, y0, horiz)
-		}
-		put(botX, y0+h-1, horiz)
+		put(x0+x+skew, y0, horiz)
+		put(x0+x, y0+h-1, horiz)
 	}
 
-	// Draw left and right edges (slanted)
+	if h <= 2 {
+		return
+	}
+
+	// Slanted sides connect the bottom corners to the top corners. At row r
+	// (0 = top) the edges sit skew*(h-1-r)/(h-1) cells right of x0, so the top
+	// row is at +skew and the bottom row at +0: the same slope on both sides.
 	for row := 1; row < h-1; row++ {
+		shift := (skew*(h-1-row) + (h-1)/2) / (h - 1) // rounded, 0..skew
 		y := y0 + row
-		leftX := x0 + (row * skew / h)
-		rightX := x0 + w - 1 + (row * skew / h)
-
-		if leftX >= x0 && leftX < x0+w {
-			put(leftX, y, vert)
-		}
-		if rightX >= x0 && rightX < x0+w {
-			put(rightX, y, vert)
-		}
+		put(x0+shift, y, '/')
+		put(x0+w-1+shift, y, '/')
 	}
-
-	// Draw corners
-	put(x0+skew, y0, '/')
-	put(x0+w-1, y0, '/')
-	put(x0, y0+h-1, '\\')
-	put(x0+w-1+skew, y0+h-1, '\\')
 }

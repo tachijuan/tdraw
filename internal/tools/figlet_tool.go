@@ -78,6 +78,9 @@ func (t *FigletTool) GenerateAt(text string, x, y int, doc *model.Document) *mod
 	shape.Content = lines
 	shape.BorderStyle = model.BorderNone
 	shape.FGColor = "205" // Pink color for FIGlet
+	// Remember the source text so the banner can be re-edited by double-click
+	// in select mode.
+	shape.Source = text
 
 	// Auto-size the shape to fit the content
 	if len(lines) > 0 {

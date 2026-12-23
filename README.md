@@ -44,6 +44,11 @@ A powerful terminal-based ASCII drawing application inspired by Monodraw, built 
 - Auto-resize to fit content
 - Border toggle
 
+### Drawing Modes
+- Press `m` to toggle between **extended** (Unicode box-drawing) and
+  **pure ASCII** (32-127 only) glyph modes, like Monodraw's text mode
+- The status bar shows the current mode (`ascii` / `ext`)
+
 ### Organization
 - Groups - combine shapes for unified movement (Shift+G / Shift+U)
 - Alignment guides - snap to edges and centers
@@ -52,9 +57,16 @@ A powerful terminal-based ASCII drawing application inspired by Monodraw, built 
 
 ### Resizing
 - Select a shape with the Select tool (v)
-- A ◆ resize handle appears at the shape's bottom-right corner
+- A resize handle (◆, or + in ASCII mode) appears at the shape's
+  bottom-right corner
 - Drag the handle to resize (minimum 2x2)
 - Arrow keys nudge the selected shape
+- Diamond, circle, and parallelogram shapes are drawn by dragging,
+  just like rectangles, and can be resized the same way
+
+### Quit Safety
+- Quitting with unsaved changes asks for confirmation
+- Press `q` (or `y`) again to confirm, `n` or Esc to keep drawing
 
 ### File Operations
 - Save/Load in .tdraw JSON format (preserves all object properties)
@@ -166,13 +178,17 @@ go test ./...
 
 ### Figlet Tool
 1. Press `g` to activate
-2. Click where you want the banner
-3. Type your text (status bar shows what you've typed)
-4. Press Enter to generate the banner, Escape to cancel
+2. Click where you want the banner — a dashed placeholder box appears
+3. Type your text; the banner previews live on the canvas as you type
+4. Press Tab to cycle fonts — the preview re-renders immediately
+5. Press Enter to generate the banner, Escape to cancel
+6. In select mode, double-click an existing banner to edit its text
+   (Enter replaces it in place)
 
 ### General
-- `?` - Toggle help overlay
-- `q` - Quit
+- `?` - Toggle help overlay (compact two-column layout)
+- `m` - Toggle pure-ASCII / extended glyph mode
+- `q` - Quit (confirms first if the document is dirty)
 
 ## Statistics
 

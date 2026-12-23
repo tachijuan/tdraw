@@ -115,6 +115,9 @@ func (c ConnectorStyle) String() string {
 // BorderChars returns the border characters for a given BorderStyle.
 // Returns [6]rune: top-left, top-right, bottom-left, bottom-right, horizontal, vertical.
 func BorderChars(style BorderStyle) [6]rune {
+	if asciiOnly {
+		return asciiBorderChars(style)
+	}
 	switch style {
 	case BorderSingle:
 		return [6]rune{'┌', '┐', '└', '┘', '─', '│'}
@@ -126,6 +129,34 @@ func BorderChars(style BorderStyle) [6]rune {
 		return [6]rune{'+', '+', '+', '+', '-', '|'}
 	case BorderHeavy:
 		return [6]rune{'┏', '┓', '┗', '┛', '━', '┃'}
+	default:
+		return [6]rune{' ', ' ', ' ', ' ', ' ', ' '}
+	}
+}
+
+// asciiOnly selects the pure-ASCII drawing mode (Monodraw's "text mode"):
+// every glyph the app draws is restricted to printable ASCII (32-127), so
+// drawings survive copy-paste into plain-ASCII contexts.
+var asciiOnly bool
+
+// SetASCIIOnly switches between extended (Unicode box-drawing) and pure-ASCII
+// glyph rendering.
+func SetASCIIOnly(v bool) { asciiOnly = v }
+
+// ASCIIOnly reports whether pure-ASCII glyph rendering is active.
+func ASCIIOnly() bool { return asciiOnly }
+
+// asciiBorderChars maps every border style onto a distinct pure-ASCII set.
+func asciiBorderChars(style BorderStyle) [6]rune {
+	switch style {
+	case BorderSingle:
+		return [6]rune{'+', '+', '+', '+', '-', '|'}
+	case BorderDouble:
+		return [6]rune{'#', '#', '#', '#', '=', '|'}
+	case BorderRounded:
+		return [6]rune{'(', ')', '(', ')', '-', '-'}
+	case BorderHeavy:
+		return [6]rune{'#', '#', '#', '#', '#', '#'}
 	default:
 		return [6]rune{' ', ' ', ' ', ' ', ' ', ' '}
 	}

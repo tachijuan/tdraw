@@ -21,8 +21,31 @@ const (
 	RuneConnectionPointActive = '*'
 )
 
+// connectionPointRune returns the grabbable-point marker, pure ASCII when the
+// ASCII-only drawing mode is active.
+func connectionPointRune() rune {
+	if model.ASCIIOnly() {
+		return 'o'
+	}
+	return RuneConnectionPoint
+}
+
 // arrowHead returns the arrow glyph pointing along d.
 func arrowHead(d connector.Dir) rune {
+	if model.ASCIIOnly() {
+		switch d {
+		case connector.DirRight:
+			return '>'
+		case connector.DirLeft:
+			return '<'
+		case connector.DirDown:
+			return 'v'
+		case connector.DirUp:
+			return '^'
+		default:
+			return '>'
+		}
+	}
 	switch d {
 	case connector.DirRight:
 		return '▶'
@@ -226,8 +249,12 @@ func connectorGlyph(p connector.Pt, onPath map[connector.Pt]bool, diagonal rune)
 	return junctionGlyph(up, down, left, right)
 }
 
-// junctionGlyph maps the set of neighbouring path cells to a box-drawing rune.
+// junctionGlyph maps the set of neighbouring path cells to a box-drawing rune,
+// or a pure-ASCII equivalent when ASCII-only mode is active.
 func junctionGlyph(up, down, left, right bool) rune {
+	if model.ASCIIOnly() {
+		return asciiJunctionGlyph(up, down, left, right)
+	}
 	switch {
 	case up && down:
 		return '│'
@@ -261,6 +288,44 @@ func junctionGlyph(up, down, left, right bool) rune {
 	}
 }
 
+// asciiJunctionGlyph is the pure-ASCII counterpart of junctionGlyph: '-' for
+// horizontal runs, '|' for vertical runs, '+' for every corner or junction.
+func asciiJunctionGlyph(up, down, left, right bool) rune {
+	n := 0
+	if up {
+		n++
+	}
+	if down {
+		n++
+	}
+	if left {
+		n++
+	}
+	if right {
+		n++
+	}
+	switch {
+	case n <= 1:
+		if left || right {
+			return '-'
+		}
+		if up || down {
+			return '|'
+		}
+		return '.'
+	case n == 2:
+		if (up && down) || (left && right) {
+			if up && down {
+				return '|'
+			}
+			return '-'
+		}
+		return '+'
+	default:
+		return '+'
+	}
+}
+
 // RenderConnectionPoints marks the connection points of a shape so the user can
 // see where a connector can be attached. The point whose index matches hover is
 // drawn as the active point; pass -1 when nothing is hovered.
@@ -274,7 +339,7 @@ func (r *Renderer) RenderConnectionPoints(buf *CellBuffer, shape *model.Shape, h
 			buf.Set(x, y, Cell{Rune: RuneConnectionPointActive, FGColor: ColorSelected})
 			continue
 		}
-		buf.Set(x, y, Cell{Rune: RuneConnectionPoint, FGColor: ColorConnectionPoint})
+		buf.Set(x, y, Cell{Rune: connectionPointRune(), FGColor: ColorConnectionPoint})
 	}
 }
 
