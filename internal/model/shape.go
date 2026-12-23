@@ -87,15 +87,16 @@ func (s *Shape) ConnectionPointWorldPos(idx int) (int, int) {
 		return s.X, s.Y
 	}
 	cp := s.Connections[idx]
+	// The offsets are absolute: OffsetX is measured from the shape's left edge
+	// and OffsetY from its top edge. EnsureDefaultConnections stores the edge
+	// coordinates the same way, and so does syncConnectionOffsets on resize.
 	switch cp.Side {
 	case SideTop:
 		return s.X + cp.OffsetX, s.Y + cp.OffsetY
 	case SideRight:
-		// OffsetX is measured from the left edge, like every other side, so
-		// the right-edge default of OffsetX == Width lands on X+Width.
 		return s.X + cp.OffsetX, s.Y + cp.OffsetY
 	case SideBottom:
-		return s.X + cp.OffsetX, s.Y + s.Height + cp.OffsetY
+		return s.X + cp.OffsetX, s.Y + cp.OffsetY
 	case SideLeft:
 		return s.X + cp.OffsetX, s.Y + cp.OffsetY
 	}

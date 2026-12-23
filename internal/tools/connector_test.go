@@ -267,7 +267,7 @@ func expandPath(path []connector.Pt) []connector.Pt {
 		sdx, sdy := signOf(b.X-a.X), signOf(b.Y-a.Y)
 		steps := maxInt(absOf(b.X-a.X), absOf(b.Y-a.Y))
 		for step := 1; step <= steps; step++ {
-			out = append(out, connector.Pt{X: a.X + sdx*step, Y: a.Y + sdy*step})
+			out = append(out, connector.Pt{X: X: a.X + sdx*step, Y: Y: a.Y + sdy*step})
 		}
 	}
 	return out

@@ -90,6 +90,12 @@ func (r *Renderer) RenderConnectorPath(buf *CellBuffer, path []connector.Pt, sty
 	if len(cells) == 0 {
 		return
 	}
+	if len(cells) == 1 {
+		// A degenerate route: mark the single cell instead of drawing arrows
+		// around a line of zero length.
+		buf.Set(cells[0].X, cells[0].Y, Cell{Rune: '·', FGColor: fg})
+		return
+	}
 	onPath := make(map[connector.Pt]bool, len(cells))
 	for _, p := range cells {
 		onPath[p] = true
@@ -118,8 +124,9 @@ func (r *Renderer) RenderConnectorPath(buf *CellBuffer, path []connector.Pt, sty
 // expandPath walks a route one cell at a time and returns every cell it covers.
 //
 // The second result maps the cells of a diagonal step to the slash that draws
-// them. Segments longer than a single cell are drawn straight through, so a
-// malformed route degrades instead of looping forever.
+// them. A segment that is neither axis-aligned nor diagonal (which a well formed
+// route never produces) is drawn as a straight jump, so a malformed route
+// degrades instead of looping forever.
 func expandPath(path []connector.Pt) ([]connector.Pt, map[connector.Pt]rune) {
 	if len(path) == 0 {
 		return nil, nil
@@ -132,7 +139,7 @@ func expandPath(path []connector.Pt) ([]connector.Pt, map[connector.Pt]rune) {
 			continue
 		}
 		dx, dy := b.X-a.X, b.Y-a.Y
-		if abs(dx) > 1 || abs(dy) > 1 {
+		if dx != 0 && dy != 0 && abs(dx) != abs(dy) {
 			cells = append(cells, b)
 			continue
 		}
@@ -242,9 +249,14 @@ func junctionGlyph(up, down, left, right bool) rune {
 		return '┬'
 	case left && right && up:
 		return '┴'
-	case up || down || left || right:
-		return '·'
+	// A line that ends here (the anchor of a connector, or a cell a dashed
+	// style dropped its neighbour from) keeps the axis it runs along.
+	case left, right:
+		return '─'
+	case up, down:
+		return '│'
 	default:
+		// An isolated cell: a connector of a single cell.
 		return '·'
 	}
 }

@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/juan/tdraw/internal/canvas"
+	"github.com/juan/tdraw/internal/connector"
 	"github.com/juan/tdraw/internal/fileio"
 	"github.com/juan/tdraw/internal/history"
 	"github.com/juan/tdraw/internal/model"
@@ -44,6 +45,7 @@ type appModel struct {
 	pencil   *tools.PencilTool
 	eraser   *tools.EraserTool
 	fill     *tools.FillTool
+	conn     *tools.ConnectorTool
 	history  *history.History
 	help     *HelpOverlay
 
@@ -67,10 +69,11 @@ func initialModel() *appModel {
 		pencil:   tools.NewPencilTool(),
 		eraser:   tools.NewEraserTool(),
 		fill:     tools.NewFillTool(),
+		conn:     tools.NewConnectorTool(),
 		history:  history.New(100),
 		help:     NewHelpOverlay(),
 	}
-	m.tm = tools.NewToolManager(m.sel, m.rect, m.text, m.pencil, m.eraser, m.fill)
+	m.tm = tools.NewToolManager(m.sel, m.rect, m.text, m.pencil, m.eraser, m.fill, m.conn)
 	m.cv = canvas.NewCanvas(doc, doc.Width, doc.Height)
 	// The freehand tools write into the canvas's cell layer, which the Tool
 	// interface does not carry, so bind them to it explicitly.
@@ -313,6 +316,8 @@ func (m *appModel) activeToolError() string {
 		return t.LastError()
 	case *tools.FillTool:
 		return t.LastError()
+	case *tools.ConnectorTool:
+		return t.LastError()
 	}
 	return ""
 }
@@ -351,7 +356,14 @@ func (m *appModel) View() string {
 	// freehand layer goes in first so shapes composite on top of it.
 	buf := render.NewCellBuffer(cw, ch)
 	m.renderer.RenderCanvasFreehand(buf, m.cv)
-	m.renderer.RenderDocument(buf, viewportShifted(m.doc, m.cv.ViewportX, m.cv.ViewportY), m.selectedID())
+	shifted := viewportShifted(m.doc, m.cv.ViewportX, m.cv.ViewportY)
+	m.renderer.RenderDocument(buf, shifted, m.selectedID())
+	// Grabbable connection points are marked under the connectors, so a line
+	// and its arrowhead are never hidden by a point marker.
+	m.paintConnectionPointHints(buf, shifted)
+	// Connectors are drawn on top of the shapes they link.
+	m.renderer.RenderConnectors(buf, shifted)
+	m.paintConnectorPreview(buf)
 	if p := m.rect.Preview(); p != nil {
 		preview := p.Clone()
 		preview.X -= m.cv.ViewportX
@@ -382,6 +394,44 @@ func (m *appModel) selectedID() string {
 		return s.ID
 	}
 	return ""
+}
+
+// paintConnectionPointHints marks the connection points of every visible shape
+// while the connector tool is active. The point under the pointer is drawn as
+// the active one.
+func (m *appModel) paintConnectionPointHints(buf *render.CellBuffer, shifted *model.Document) {
+	t, ok := m.tm.Active().(*tools.ConnectorTool)
+	if !ok {
+		return
+	}
+	hoverID, hoverPoint, hovered := t.Hover()
+	for i := range shifted.Shapes {
+		s := &shifted.Shapes[i]
+		idx := -1
+		if hovered && s.ID == hoverID {
+			idx = hoverPoint
+		}
+		m.renderer.RenderConnectionPoints(buf, s, idx)
+	}
+}
+
+// paintConnectorPreview draws the connector being dragged, following the
+// pointer. It does nothing when no drag is in progress.
+func (m *appModel) paintConnectorPreview(buf *render.CellBuffer) {
+	t, ok := m.tm.Active().(*tools.ConnectorTool)
+	if !ok {
+		return
+	}
+	path := t.PreviewPath(m.doc)
+	if len(path) < 2 {
+		return
+	}
+	screen := make([]connector.Pt, len(path))
+	for i, p := range path {
+		screen[i] = connector.Pt{X: p.X - m.cv.ViewportX, Y: p.Y - m.cv.ViewportY}
+	}
+	start, end := t.Arrows()
+	m.renderer.RenderConnectorPath(buf, screen, t.Style(), start, end, "")
 }
 
 // paintTextCursor inverts the cell under the editing caret so the user can see
@@ -455,9 +505,21 @@ func (m *appModel) statusBar(cw int) string {
 	case *tools.FillTool:
 		char, _, _ := t.Style()
 		extra += fmt.Sprintf(" | fill %q", char)
+	case *tools.ConnectorTool:
+		if t.IsDrawing() {
+			extra += " | connecting..."
+		} else {
+			extra += fmt.Sprintf(" | %s %s", t.Style(), t.Router())
+		}
 	}
 
-	hint := "r rect, v select, p pencil, e erase, f fill, q quit"
+	hint := "r rect, v select, c connect, p pencil, e erase, f fill, q quit"
+	if t, ok := m.tm.Active().(*tools.ConnectorTool); ok {
+		hint = "drag between dots, d style, s router, a arrows, esc cancel, q quit"
+		if t.IsDrawing() {
+			hint = "release on a connection point to finish, esc cancels"
+		}
+	}
 	if s := m.text.Shape(m.doc); s != nil {
 		extra += fmt.Sprintf(" | text %dx%d align:%s", s.Width, s.Height, s.TextAlign)
 		hint = "type to edit, enter newline, esc done, ctrl+l align, ctrl+c quit"

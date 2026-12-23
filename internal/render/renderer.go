@@ -157,6 +157,15 @@ func (r *Renderer) renderBorder(buf *CellBuffer, shape *model.Shape, fg string) 
 	if shape.BorderStyle == model.BorderNone {
 		return
 	}
+
+	// Handle advanced shapes (diamond, circle, ellipse, parallelogram)
+	switch shape.Type {
+	case model.ShapeDiamond, model.ShapeCircle, model.ShapeEllipse, model.ShapeParallelogram:
+		r.renderAdvancedShape(buf, shape, fg)
+		return
+	}
+
+	// Default: rectangular border
 	x0, y0, w, h := shape.Bounds()
 	bc := model.BorderChars(shape.BorderStyle)
 	tl, tr, bl, br, horiz, vert := bc[0], bc[1], bc[2], bc[3], bc[4], bc[5]

@@ -15,8 +15,8 @@ Single source of truth for milestone status.
 | M6 | Groups + Alignment + Focus Mode | DONE | Worker C | M2, M3 |
 | M7 | File I/O + Text Export | DONE | Worker A | M2, M4 |
 | M8 | Undo/Redo + Clipboard | DONE | Worker B | M2, M5 |
-| M9 | UI Polish + Keybindings + Help | IN_PROGRESS | Worker C | M2-M8 |
-| M10 | FIGlet + Advanced Shapes | PENDING | Worker A | M2 |
+| M9 | UI Polish + Keybindings + Help | DONE | Worker C | M2-M8 |
+| M10 | FIGlet + Advanced Shapes | IN_PROGRESS | Worker A | M2 |
 | M11 | Integration + Verification | PENDING | Verifier | M0-M10 |
 
 ## Status Legend
