@@ -27,7 +27,7 @@ var (
 	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
 	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
 	activeStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("78"))
-	statusStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	statusStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
 	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 )
 
@@ -89,6 +89,12 @@ type appModel struct {
 
 	// confirmQuit asks the user to confirm quitting with unsaved changes.
 	confirmQuit bool
+
+	// newFilePrompt is the path given on the command line that does not
+	// exist: while it is set, a lightweight confirmation asks whether to
+	// create a new document under that name (y/enter) or start untitled
+	// (n/esc). Every other key behaves as with a normal empty document.
+	newFilePrompt string
 
 	// promptKind is the active filename prompt: "" (none), "save", "open", or
 	// "export". While it is set every keystroke belongs to the prompt: printable
@@ -222,6 +228,27 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// The create-new-file confirmation for a command-line path that does not
+	// exist answers y or enter (adopt the path as the document's filename) and
+	// n or esc (start with an empty untitled document). Every other key falls
+	// through to the normal handlers: this is a lightweight confirmation, not a
+	// mode. The quit confirmation takes precedence when it is armed, so its
+	// y/n/esc are never stolen from it.
+	if m.newFilePrompt != "" && !m.confirmQuit {
+		switch key {
+		case "y", "enter":
+			path := m.newFilePrompt
+			m.newFilePrompt = ""
+			m.doc.Filename = path
+			m.err = fmt.Sprintf("New file: %s (ctrl+s saves to it)", path)
+			return m, nil
+		case "n", "esc", "escape":
+			m.newFilePrompt = ""
+			m.err = ""
+			return m, nil
+		}
+	}
+
 	// Esc leaves any tool mode: the active tool first sees the key (so an
 	// in-progress drag cancels), then the select tool takes over. The select
 	// tool's own Esc handling (clearing the selection) is untouched.
@@ -239,13 +266,15 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		// Quitting with unsaved changes asks for confirmation first; a second
 		// q (or y) confirms.
 		if m.doc.Dirty && !m.confirmQuit {
+			// The confirmation modal is the cue; the status line stays clear.
 			m.confirmQuit = true
-			m.err = "Unsaved changes — press q (or y) again to quit, Esc to keep drawing"
+			m.err = ""
 			return m, nil
 		}
 		m.quitting = true
 		return m, tea.Quit
-	case "y":
+	case "y", "enter":
+		// The quit modal advertises both keys as confirming.
 		if m.confirmQuit {
 			m.quitting = true
 			return m, tea.Quit
@@ -772,6 +801,12 @@ func (m *appModel) View() string {
 		canvasOut = overlayBlock(canvasOut, m.help.Render(), cw)
 	}
 
+	// Modal dialogs (the filename prompts and the quit confirmation) are
+	// composited after the help overlay so they sit on top of it.
+	if modal := m.modalBlock(); modal != "" {
+		canvasOut = overlayBlock(canvasOut, modal, cw)
+	}
+
 	var sb strings.Builder
 	for _, l := range lines {
 		sb.WriteString(l)
@@ -1026,6 +1061,34 @@ func (m *appModel) paintFigletPreview(buf *render.CellBuffer) {
 			buf.Set(x0+1+j, y0+1+i, render.Cell{Rune: r, FGColor: fg})
 		}
 	}
+
+	// The caret shows where the next keystroke lands: at the start of the
+	// placeholder before anything has been typed, and just past the last glyph
+	// of the banner once the text is real (a FIGlet banner is art, so its end
+	// is the end of the text it stands for).
+	cx, cy := x0+1, y0+1
+	if !placeholder {
+		for i, l := range lines {
+			last := -1
+			for j, r := range []rune(l) {
+				if r != ' ' {
+					last = j
+				}
+			}
+			if last < 0 {
+				continue
+			}
+			cx, cy = x0+1+last+1, y0+1+i
+		}
+	}
+	// Keep the caret inside the box: a banner line as wide as the box would
+	// otherwise push it onto the border.
+	if cx > x0+w-2 {
+		cx = x0 + w - 2
+	}
+	caret := render.Cell{}
+	setCaretCell(&caret)
+	buf.Set(cx, cy, caret)
 }
 
 // paintConnectionPointHints marks the connection points of every visible shape
@@ -1119,28 +1182,51 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 	}
 }
 
-// paintTextCursor inverts the cell under the editing caret so the user can see
-// where the next character lands. The cell buffer has no reverse-video flag, so
-// the cursor is drawn by swapping the cell's foreground and background colors.
+// paintTextCursor marks the cell under the editing caret so the user can see
+// where the next character lands.
 func (m *appModel) paintTextCursor(buf *render.CellBuffer) {
 	s := m.text.Shape(m.doc)
 	if s == nil {
 		return
 	}
 	cur := m.text.Cursor()
-	if cur.Line < 0 || cur.Line >= len(s.Content) {
+	// renderContent applies two offsets to the text — the alignment pad that
+	// centres it horizontally and the centring that positions the content block
+	// vertically — so the caret has to apply both too, or it lands on the
+	// padding instead of on the text.
+	x, y, ok := render.ContentCell(s, cur.Line, cur.Col)
+	if !ok {
 		return
 	}
-	// The content is centred vertically in the interior (renderContent), so the
-	// caret row must apply the same top offset to sit on the rendered text.
-	x := s.InnerX() + cur.Col - m.cv.ViewportX
-	y := render.ContentTop(s) + cur.Line - m.cv.ViewportY
+	x -= m.cv.ViewportX
+	y -= m.cv.ViewportY
 	cell, ok := buf.Get(x, y)
 	if !ok {
 		return
 	}
-	cell.FGColor, cell.BGColor = cursorBG, cursorFG
+	setCaretCell(&cell)
 	buf.Set(x, y, cell)
+}
+
+// setCaretCell draws a cell as the editing caret: inverted colours, the
+// technique standing in for the reverse-video flag the cell buffer lacks. The
+// cell the caret lands on is usually blank (after the last typed character),
+// and an inverted space is a black block that disappears on a dark terminal,
+// so a block glyph is substituted to keep the caret visible.
+func setCaretCell(c *render.Cell) {
+	if c.Rune == ' ' || c.Rune == 0 {
+		c.Rune = caretBlockRune()
+	}
+	c.FGColor, c.BGColor = cursorBG, cursorFG
+}
+
+// caretBlockRune returns the glyph filling an empty caret cell: a full block on
+// a Unicode terminal, a hash when only ASCII is drawn.
+func caretBlockRune() rune {
+	if model.ASCIIOnly() {
+		return '#'
+	}
+	return '█'
 }
 
 // viewportShifted returns a copy of the document translated so that the
@@ -1277,30 +1363,87 @@ func (m *appModel) statusBar(cw int) string {
 	if m.err != "" {
 		line = m.err
 	}
-	// An open filename prompt owns the status line, but a message from a
-	// failed attempt (e.g. a save error) stays visible in front of it.
-	if m.promptKind != "" {
-		label := "Save as"
-		switch m.promptKind {
-		case "open":
-			label = "Open"
-		case "export":
-			label = "Export as"
-		}
-		prompt := fmt.Sprintf("%s: %s  (enter confirm, esc cancel)", label, m.promptBuf)
-		if m.err != "" {
-			prompt = m.err + " | " + prompt
-		}
-		line = prompt
-	}
+	// An open filename prompt is a modal dialog (see modalBlock), not status
+	// text; a message from a failed attempt (e.g. a save error) still surfaces
+	// here through m.err above so the name can be corrected.
 	if pad := cw - lipgloss.Width(line); pad > 0 {
 		line += strings.Repeat(" ", pad)
 	}
 	return statusStyle.Render(line)
 }
 
+// usageText is the one-line usage message printed for --help and for a bad
+// command line.
+const usageText = "usage: tdraw [file.tdraw]\n"
+
+// parseArgs interprets tdraw's command-line arguments (os.Args[1:]):
+//
+//   - no positional argument: path is "" and the app starts with an empty
+//     document;
+//   - --help or -h: usage is true (print usageText to stdout, exit 0);
+//   - exactly one positional argument: path is that file;
+//   - more than one positional argument, or an unknown flag: err is set
+//     (print it plus usageText to stderr, exit 1).
+func parseArgs(args []string) (path string, usage bool, err error) {
+	for _, a := range args {
+		switch a {
+		case "--help", "-h":
+			return "", true, nil
+		case "-":
+			// A bare dash is a positional argument, not a flag.
+		default:
+			if strings.HasPrefix(a, "-") {
+				return "", false, fmt.Errorf("tdraw: unknown flag %q", a)
+			}
+		}
+		if a != "-" {
+			if path != "" {
+				return "", false, fmt.Errorf("tdraw: too many arguments")
+			}
+			path = a
+		}
+	}
+	return path, false, nil
+}
+
+// openStartupFile applies a command-line file argument to a freshly built
+// model: a readable file is loaded and becomes the working document (its
+// Filename is set so ctrl+s saves back to it without prompting); a missing or
+// unreadable file arms the create-new-file confirmation instead of failing at
+// startup.
+func openStartupFile(m *appModel, path string) {
+	doc, err := fileio.Load(path)
+	if err != nil || doc == nil {
+		m.newFilePrompt = path
+		return
+	}
+	doc.Dirty = false
+	if doc.Filename == "" {
+		doc.Filename = path
+	}
+	m.doc = doc
+	m.cv = canvas.NewCanvas(doc, doc.Width, doc.Height)
+	// Old undo snapshots hold pointers to the replaced document; drop the
+	// stacks, exactly like opening a file from the open prompt.
+	m.history.Clear()
+}
+
 func main() {
-	p := tea.NewProgram(initialModel(), tea.WithAltScreen(), tea.WithMouseCellMotion())
+	path, usage, err := parseArgs(os.Args[1:])
+	if usage {
+		fmt.Print(usageText)
+		return
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprint(os.Stderr, usageText)
+		os.Exit(1)
+	}
+	m := initialModel()
+	if path != "" {
+		openStartupFile(m, path)
+	}
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)

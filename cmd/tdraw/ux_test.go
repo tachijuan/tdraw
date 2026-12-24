@@ -28,8 +28,12 @@ func TestAppQuitConfirmsWhenDirty(t *testing.T) {
 	if m.quitting {
 		t.Fatal("dirty document quit without asking")
 	}
-	if !strings.Contains(m.err, "Unsaved") {
-		t.Errorf("expected confirmation prompt, got %q", m.err)
+	// The confirmation is a modal dialog, not status-bar text.
+	if !m.confirmQuit {
+		t.Error("q on a dirty document did not arm the confirmation")
+	}
+	if !strings.Contains(stripANSI(m.View()), "Unsaved changes") {
+		t.Errorf("the quit confirmation modal is missing:\n%s", stripANSI(m.View()))
 	}
 
 	// Esc cancels the prompt and keeps drawing.

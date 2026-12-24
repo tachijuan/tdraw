@@ -201,16 +201,22 @@ func TestPromptOpenRoundTrip(t *testing.T) {
 	}
 }
 
-// TestPromptStatusBarShowsPrompt verifies the status bar presents the open
-// prompt with its buffer and key hints.
-func TestPromptStatusBarShowsPrompt(t *testing.T) {
+// TestPromptModalShowsPrompt verifies the open prompt is presented as a modal
+// dialog carrying its buffer and key hints, not as status-bar text.
+func TestPromptModalShowsPrompt(t *testing.T) {
 	m := newApp(t)
 	m = sendKey(t, m, "ctrl+s")
-	view := m.View()
-	if !strings.Contains(view, "Save as: drawing") {
-		t.Errorf("status bar missing the save prompt:\n%s", view)
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "Save as") {
+		t.Errorf("view missing the save prompt title:\n%s", view)
 	}
-	if !strings.Contains(view, "enter confirm, esc cancel") {
-		t.Errorf("status bar missing the prompt hints:\n%s", view)
+	if !strings.Contains(view, "drawing") {
+		t.Errorf("view missing the pre-filled prompt buffer:\n%s", view)
+	}
+	if !strings.Contains(view, "enter confirm · esc cancel") {
+		t.Errorf("view missing the prompt hints:\n%s", view)
+	}
+	if strings.Contains(view, "Save as: drawing") {
+		t.Error("the prompt is still drawn as status-bar text")
 	}
 }

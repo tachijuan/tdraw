@@ -5,6 +5,7 @@ import (
 
 	"github.com/juan/tdraw/internal/model"
 	"github.com/juan/tdraw/internal/textrender"
+	"github.com/mattn/go-runewidth"
 )
 
 // Color palette used by the renderer. Values are ANSI 256-color indices.
@@ -279,6 +280,68 @@ func ContentTopOffset(shape *model.Shape, lineCount int) int {
 // use it so they stay aligned with the rendered content.
 func ContentTop(shape *model.Shape) int {
 	return shape.InnerY() + ContentTopOffset(shape, len(shape.Content))
+}
+
+// ContentCell returns the world coordinates of the cell a caret at content
+// line/col belongs to, applying both offsets renderContent applies to the text
+// itself: the horizontal alignment pad (centred and right-aligned content does
+// not start at the interior's left edge) and the vertical centring. It reports
+// false when the position falls outside the shape's interior, so callers can
+// simply not draw the caret.
+func ContentCell(shape *model.Shape, line, col int) (x, y int, ok bool) {
+	if shape == nil {
+		return 0, 0, false
+	}
+	lines := textrender.InteriorLines(shape)
+	if line < 0 || line >= len(lines) {
+		return 0, 0, false
+	}
+	ix, iy, iw, ih := interiorOf(shape)
+	if iw <= 0 || ih <= 0 {
+		return 0, 0, false
+	}
+	top := ContentTopOffset(shape, len(lines))
+	if top+line >= ih {
+		// The content block is clipped below the interior, so its last rows —
+		// and therefore the caret on them — are not on screen.
+		return 0, 0, false
+	}
+	if col < 0 {
+		col = 0
+	}
+	// The caret cannot sit past the interior's right edge: content wider than
+	// the interior is truncated to fit, so the last visible cell is the last
+	// interior column.
+	if col > iw-1 {
+		col = iw - 1
+	}
+	// contentLeftOffset wants the content's own text, not the aligned line:
+	// InteriorLines has already padded it to the interior width.
+	content := shape.Content[line]
+	return ix + contentLeftOffset(shape, content) + col, iy + top + line, true
+}
+
+// contentLeftOffset returns how many interior columns a content line is pushed
+// right by the shape's alignment. It mirrors textrender.Align, which is what
+// renderContent draws, so a caret positioned with it lands on the text rather
+// than on the alignment padding.
+func contentLeftOffset(shape *model.Shape, line string) int {
+	iw := shape.InnerWidth()
+	if iw <= 0 {
+		return 0
+	}
+	pad := iw - runewidth.StringWidth(textrender.Truncate(line, iw))
+	if pad <= 0 {
+		return 0
+	}
+	switch shape.TextAlign {
+	case model.AlignCenter:
+		return pad / 2
+	case model.AlignRight:
+		return pad
+	default:
+		return 0
+	}
 }
 
 // interiorOf returns the interior rectangle of a shape using the model's own
