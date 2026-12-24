@@ -4,6 +4,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -88,6 +89,12 @@ type appModel struct {
 
 	// confirmQuit asks the user to confirm quitting with unsaved changes.
 	confirmQuit bool
+
+	// promptKind is the active filename prompt: "" (none), "save", "open", or
+	// "export". While it is set every keystroke belongs to the prompt: printable
+	// keys edit promptBuf, Enter confirms, Esc cancels.
+	promptKind string
+	promptBuf  string
 
 	// txBefore is the document snapshot opening the current editing gesture.
 	txBefore *model.Document
@@ -193,8 +200,16 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		return m.handleFigletKey(key)
 	}
 
+	// While a filename prompt is open every key belongs to it: the prompt
+	// takes priority over tool switching and other global shortcuts.
+	if m.promptKind != "" {
+		return m.handlePromptKey(key)
+	}
+
 	// The help dialog is modal for the keys that close it: 'q' must not quit
-	// behind it and Esc must not fall through to the tool underneath.
+	// behind it and Esc must not fall through to the tool underneath. It sits
+	// behind the prompt above so a prompt opened over the dialog keeps every
+	// key it needs.
 	if m.help.Visible() {
 		switch key {
 		case "q", "esc", "escape", "?":
@@ -266,38 +281,42 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		m.cv.Scroll(m.cv.ViewportW, 0)
 		return m, nil
 	case "ctrl+s":
-		// Save document
-		path := fileio.EnsureTdrawExtension("drawing.tdraw")
-		if err := fileio.Save(path, m.doc); err != nil {
-			m.err = fmt.Sprintf("Save failed: %v", err)
+		// A document with a known filename saves straight to it; a new
+		// document prompts for a name first.
+		if m.doc.Filename != "" {
+			path := m.doc.Filename
+			if err := fileio.Save(path, m.doc); err != nil {
+				m.err = fmt.Sprintf("Save failed: %v", err)
+			} else {
+				m.doc.Dirty = false
+				m.confirmQuit = false
+				m.err = fmt.Sprintf("Saved to %s", path)
+			}
 		} else {
-			m.doc.Dirty = false
-			m.confirmQuit = false
-			m.err = fmt.Sprintf("Saved to %s", path)
+			m.promptKind = "save"
+			m.promptBuf = "drawing"
+			m.err = ""
 		}
 		return m, nil
 	case "ctrl+o":
-		// Load document (simplified - loads from fixed path)
-		path := "drawing.tdraw"
-		doc, err := fileio.Load(path)
-		if err != nil {
-			m.err = fmt.Sprintf("Load failed: %v", err)
+		// Opening always prompts, pre-filled with the current filename.
+		m.promptKind = "open"
+		if m.doc.Filename != "" {
+			m.promptBuf = m.doc.Filename
 		} else {
-			doc.Dirty = false
-			m.doc = doc
-			m.cv = canvas.NewCanvas(doc, 200, 100)
-			m.confirmQuit = false
-			m.err = fmt.Sprintf("Loaded %s", path)
+			m.promptBuf = "drawing.tdraw"
 		}
+		m.err = ""
 		return m, nil
 	case "ctrl+e":
-		// Export to text
-		path := "drawing.txt"
-		if err := fileio.ExportText(path, m.doc, 80, 24); err != nil {
-			m.err = fmt.Sprintf("Export failed: %v", err)
+		// Exporting always prompts, pre-filled with the document's stem.
+		m.promptKind = "export"
+		if m.doc.Filename != "" {
+			m.promptBuf = strings.TrimSuffix(m.doc.Filename, filepath.Ext(m.doc.Filename)) + ".txt"
 		} else {
-			m.err = fmt.Sprintf("Exported to %s", path)
+			m.promptBuf = "drawing.txt"
 		}
+		m.err = ""
 		return m, nil
 	case "ctrl+z":
 		// Undo
@@ -333,6 +352,104 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 	}
 	m.commitTransaction()
 	return m, nil
+}
+
+// handlePromptKey processes keys while a filename prompt (save, open, or
+// export) is open. Printable keys edit the buffer, backspace deletes, Enter
+// confirms, and Escape cancels. A failed operation keeps the prompt open with
+// the error in the status line so the name can be corrected.
+func (m *appModel) handlePromptKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "ctrl+c":
+		m.promptKind = ""
+		m.promptBuf = ""
+		m.quitting = true
+		return m, tea.Quit
+	case "enter":
+		switch m.promptKind {
+		case "save":
+			m.confirmSavePrompt()
+		case "open":
+			m.confirmOpenPrompt()
+		case "export":
+			m.confirmExportPrompt()
+		}
+		return m, nil
+	case "escape", "esc":
+		m.promptKind = ""
+		m.promptBuf = ""
+		m.err = ""
+		return m, nil
+	case "backspace":
+		if n := len([]rune(m.promptBuf)); n > 0 {
+			r := []rune(m.promptBuf)
+			m.promptBuf = string(r[:n-1])
+		}
+		return m, nil
+	default:
+		// Only printable single-rune keys type into the buffer; named keys
+		// (arrows, pgup, ...) type nothing.
+		if r := []rune(key); len(r) == 1 && r[0] >= 0x20 {
+			m.promptBuf += string(r)
+		}
+		return m, nil
+	}
+}
+
+// confirmSavePrompt saves the document under the name typed into the save
+// prompt. On success the prompt closes and the file becomes the document's
+// filename; on failure the prompt stays open with the error.
+func (m *appModel) confirmSavePrompt() {
+	path := fileio.EnsureTdrawExtension(strings.TrimSpace(m.promptBuf))
+	if err := fileio.Save(path, m.doc); err != nil {
+		m.err = fmt.Sprintf("Save failed: %v", err)
+		return
+	}
+	m.doc.Filename = path
+	m.doc.Dirty = false
+	m.confirmQuit = false
+	m.promptKind = ""
+	m.promptBuf = ""
+	m.err = fmt.Sprintf("Saved to %s", path)
+}
+
+// confirmOpenPrompt loads the document named in the open prompt. On success
+// the prompt closes and the canvas is rebuilt around the new document; on
+// failure the prompt stays open with the error.
+func (m *appModel) confirmOpenPrompt() {
+	path := fileio.EnsureTdrawExtension(strings.TrimSpace(m.promptBuf))
+	doc, err := fileio.Load(path)
+	if err != nil {
+		m.err = fmt.Sprintf("Load failed: %v", err)
+		return
+	}
+	doc.Dirty = false
+	if doc.Filename == "" {
+		doc.Filename = path
+	}
+	m.doc = doc
+	m.cv = canvas.NewCanvas(doc, 200, 100)
+	m.confirmQuit = false
+	m.promptKind = ""
+	m.promptBuf = ""
+	m.err = fmt.Sprintf("Loaded %s", path)
+}
+
+// confirmExportPrompt exports the full drawing to the name typed into the
+// export prompt. On success the prompt closes; on failure it stays open with
+// the error.
+func (m *appModel) confirmExportPrompt() {
+	path := strings.TrimSpace(m.promptBuf)
+	if !strings.HasSuffix(path, ".txt") {
+		path += ".txt"
+	}
+	if err := fileio.ExportCanvas(path, m.cv, m.doc); err != nil {
+		m.err = fmt.Sprintf("Export failed: %v", err)
+		return
+	}
+	m.promptKind = ""
+	m.promptBuf = ""
+	m.err = fmt.Sprintf("Exported to %s", path)
 }
 
 // isDoubleClick reports whether the previous press was within the double-click
@@ -648,10 +765,10 @@ func (m *appModel) View() string {
 	return sb.String()
 }
 
-// overlayBlock draws block over base, centred horizontally and pinned two
-// rows from the top. Both are newline-separated text; base lines are edited
-// in place at display-column boundaries so their ANSI styling survives. Lines
-// of block that fall past the bottom of base are dropped.
+// overlayBlock draws block over base, centred horizontally and vertically.
+// Both are newline-separated text; base lines are edited in place at
+// display-column boundaries so their ANSI styling survives. When the block is
+// taller than the canvas it is pinned to the top and clipped.
 func overlayBlock(base, block string, canvasW int) string {
 	baseLines := strings.Split(base, "\n")
 	blockLines := strings.Split(block, "\n")
@@ -666,7 +783,11 @@ func overlayBlock(base, block string, canvasW int) string {
 	if startX < 0 {
 		startX = 0
 	}
-	topY := 2
+	// Centre vertically when the block fits; otherwise pin to the top.
+	topY := 0
+	if len(blockLines) <= len(baseLines) {
+		topY = (len(baseLines) - len(blockLines)) / 2
+	}
 
 	for bi, bl := range blockLines {
 		y := topY + bi
@@ -1124,6 +1245,22 @@ func (m *appModel) statusBar(cw int) string {
 		tool, dirty, mode, m.mouseX, m.mouseY, len(m.doc.Shapes), extra, hint)
 	if m.err != "" {
 		line = m.err
+	}
+	// An open filename prompt owns the status line, but a message from a
+	// failed attempt (e.g. a save error) stays visible in front of it.
+	if m.promptKind != "" {
+		label := "Save as"
+		switch m.promptKind {
+		case "open":
+			label = "Open"
+		case "export":
+			label = "Export as"
+		}
+		prompt := fmt.Sprintf("%s: %s  (enter confirm, esc cancel)", label, m.promptBuf)
+		if m.err != "" {
+			prompt = m.err + " | " + prompt
+		}
+		line = prompt
 	}
 	if pad := cw - lipgloss.Width(line); pad > 0 {
 		line += strings.Repeat(" ", pad)

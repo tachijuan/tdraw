@@ -62,8 +62,10 @@ func TestAppQuitConfirmsWhenDirty(t *testing.T) {
 		t.Fatal("y should quit after the prompt")
 	}
 
-	// Saving clears the dirty flag.
+	// Saving clears the dirty flag. The document has a known filename, so
+	// ctrl+s saves straight to it without prompting.
 	m = newApp(t)
+	m.doc.Filename = "x.tdraw"
 	m.doc.Dirty = true
 	m = sendKey(t, m, "ctrl+s")
 	if m.doc.Dirty {

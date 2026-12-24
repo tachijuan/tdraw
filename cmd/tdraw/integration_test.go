@@ -122,26 +122,36 @@ func TestIntegrationFileOperations(t *testing.T) {
 	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, 15, 10)
 	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 15, 10)
 
-	// Save
+	// Save: the document has no filename yet, so ctrl+s opens the save
+	// prompt; typing a name and Enter writes the file.
 	tmpDir := t.TempDir()
 	origDir, _ := os.Getwd()
 	os.Chdir(tmpDir)
 	defer os.Chdir(origDir)
 
-	m = sendKey(t, m, "s")
-
-	// Check if file was created
-	files, _ := filepath.Glob("*.tdraw")
-	if len(files) == 0 {
-		t.Log("no .tdraw file created (may be expected in test environment)")
+	m = sendKey(t, m, "ctrl+s")
+	if m.promptKind != "save" {
+		t.Fatalf("ctrl+s did not open the save prompt (promptKind=%q)", m.promptKind)
+	}
+	m = clearPromptBuf(t, m)
+	m = typeRunes(t, m, "work")
+	m = sendSpecial(t, m, tea.KeyEnter)
+	if files, _ := filepath.Glob("work.tdraw"); len(files) == 0 {
+		t.Error("work.tdraw was not created by the save prompt")
+	}
+	if m.doc.Filename != "work.tdraw" {
+		t.Errorf("doc.Filename = %q, want work.tdraw", m.doc.Filename)
 	}
 
-	// Export
-	m = sendKey(t, m, "e")
-
-	files, _ = filepath.Glob("*.txt")
-	if len(files) == 0 {
-		t.Log("no .txt file created (may be expected in test environment)")
+	// Export: ctrl+e opens the export prompt; accepting the suggested
+	// default writes the .txt file.
+	m = sendKey(t, m, "ctrl+e")
+	if m.promptKind != "export" {
+		t.Fatalf("ctrl+e did not open the export prompt (promptKind=%q)", m.promptKind)
+	}
+	m = sendSpecial(t, m, tea.KeyEnter)
+	if files, _ := filepath.Glob("work.txt"); len(files) == 0 {
+		t.Error("work.txt was not created by the export prompt")
 	}
 }
 

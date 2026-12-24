@@ -98,52 +98,47 @@ func (h *HelpOverlay) Render() string {
 		}),
 	}, "\n")
 
-	middle := strings.Join([]string{
-		helpColumn("Select / connectors", []entry{
-			{"drag shape", "move"},
-			{"drag +", "resize"},
-			{"arrows", "nudge"},
-			{"dbl-click", "edit text"},
-			{"click line", "select line"},
-			{"drag end", "re-attach"},
-			{"drag line", "re-route"},
-			{"del", "delete"},
-			{"sh+G/sh+U", "group"},
-			{"sh+F", "focus mode"},
-			{"[ / ]", "back/front"},
-		}),
-		helpColumn("Files", []entry{
-			{"ctrl+s", "save"},
-			{"ctrl+o", "open"},
-			{"ctrl+e", "export"},
-			{"ctrl+z", "undo"},
-			{"ctrl+y", "redo"},
-			{"q", "quit"},
-		}),
-	}, "\n")
+	middle := helpColumn("Select / connectors", []entry{
+		{"drag shape", "move"},
+		{"drag +", "resize"},
+		{"dbl-click", "edit text"},
+		{"alt+click", "add to sel."},
+		{"click line", "select line"},
+		{"drag end", "re-attach"},
+		{"drag line", "re-route"},
+		{"del", "delete"},
+		{"sh+G/sh+U", "group"},
+		{"sh+F", "focus mode"},
+		{"[ / ]", "back/front"},
+	}) + helpColumn("Files", []entry{
+		{"ctrl+s", "save"},
+		{"ctrl+o", "open"},
+		{"ctrl+e", "export"},
+		{"ctrl+z/y", "undo/redo"},
+		{"q", "quit"},
+	})
 
-	right := strings.Join([]string{
-		helpColumn("Tool keys", []entry{
-			{"[ ]", "pencil char"},
-			{"b / h", "border/shadow"},
-			{"ctrl+l", "align text"},
-			{"d", "conn. style"},
-			{"s", "conn. router"},
-			{"a", "arrows"},
-			{"tab", "figlet font"},
-		}),
-		helpColumn("View", []entry{
-			{"arrows/pg", "scroll"},
-			{"home", "reset view"},
-			{"m", "ascii mode"},
-			{"?", "this help"},
-			{"esc", "cancel"},
-		}),
-	}, "\n")
+	right := helpColumn("Tool keys", []entry{
+		{"[ ]", "pencil char"},
+		{"b / h", "border/shadow"},
+		{"ctrl+l", "align text"},
+		{"d", "conn. style"},
+		{"s", "conn. router"},
+		{"a", "arrows"},
+		{"tab", "figlet font"},
+	}) + helpColumn("View", []entry{
+		{"arrows/pg", "scroll"},
+		{"home", "reset view"},
+		{"m", "ascii mode"},
+	})
 
 	col := lipgloss.NewStyle().Width(helpColWidth)
+	// helpColumn ends with a trailing newline; drop it so the joined block
+	// does not carry a blank final row.
 	body := lipgloss.JoinHorizontal(lipgloss.Top,
-		col.Render(left), "  ", col.Render(middle), "  ", col.Render(right),
+		col.Render(strings.TrimRight(left, "\n")), "  ",
+		col.Render(strings.TrimRight(middle, "\n")), "  ",
+		col.Render(strings.TrimRight(right, "\n")),
 	)
 
 	title := helpTitle.Render(" tdraw help - press ? or esc to close ")
