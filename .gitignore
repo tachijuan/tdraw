@@ -1,4 +1,4 @@
 build/
 *.tdraw
-.DS_Storedrawing.txt
-*.tdraw
+.DS_Store
+drawing.txt
