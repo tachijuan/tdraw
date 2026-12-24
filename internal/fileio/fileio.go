@@ -61,7 +61,128 @@ func Load(path string) (*model.Document, error) {
 	return format.Doc, nil
 }
 
+// ExportCanvas renders the whole drawing as plain text and writes it to a
+// file, cropped to its content.
+//
+// Unlike ExportText there is no fixed size: the output covers everything the
+// drawing contains, including the freehand layer that lives on cv rather than
+// in the document, so a drawing wider or taller than the screen is exported in
+// full. cv may be nil, in which case only the document is rendered.
+func ExportCanvas(path string, cv *canvas.Canvas, doc *model.Document) error {
+	text := RenderCanvasToText(cv, doc)
+	if err := os.WriteFile(path, []byte(text), 0644); err != nil {
+		return fmt.Errorf("write file: %w", err)
+	}
+	return nil
+}
+
+// RenderCanvasToText renders the drawing as a string, sized to fit all of its
+// content. A drawing with nothing in it renders as an empty string.
+func RenderCanvasToText(cv *canvas.Canvas, doc *model.Document) string {
+	b := drawingBounds(cv, doc)
+	if b.empty {
+		return ""
+	}
+
+	buf := render.NewCellBuffer(b.maxX-b.minX+1, b.maxY-b.minY+1)
+	r := render.NewRenderer()
+
+	// The freehand layer goes down first so that shapes composite on top of
+	// it, matching how the TUI draws it.
+	if cv != nil {
+		render.RenderFreehand(buf, cv.Cells, b.minX, b.minY)
+	}
+
+	if doc != nil {
+		// Shapes and connectors are drawn from a translated copy so the
+		// buffer's (0,0) is the top-left corner of the drawing. Cloning keeps
+		// the caller's document at its own coordinates.
+		shifted := doc.Clone()
+		for i := range shifted.Shapes {
+			shifted.Shapes[i].X -= b.minX
+			shifted.Shapes[i].Y -= b.minY
+		}
+		r.RenderDocument(buf, shifted, "")
+		// Connectors reference shapes by ID and are re-routed from the
+		// shapes' current positions, so the shifted copy routes correctly.
+		r.RenderConnectors(buf, shifted)
+	}
+
+	return buf.ToText()
+}
+
+// contentBox is a bounding rectangle in world coordinates.
+type contentBox struct {
+	minX, minY, maxX, maxY int
+	empty                  bool
+}
+
+// expand grows the box so that it contains the rectangle
+// (x0,y0)-(x1,y1), with both corners inclusive.
+func (b *contentBox) expand(x0, y0, x1, y1 int) {
+	if b.empty {
+		*b = contentBox{minX: x0, minY: y0, maxX: x1, maxY: y1}
+		return
+	}
+	if x0 < b.minX {
+		b.minX = x0
+	}
+	if y0 < b.minY {
+		b.minY = y0
+	}
+	if x1 > b.maxX {
+		b.maxX = x1
+	}
+	if y1 > b.maxY {
+		b.maxY = y1
+	}
+}
+
+// drawingBounds returns the smallest rectangle that contains every drawn cell:
+// the bounds of all visible shapes, the freehand layer, and the routes of all
+// connectors. An empty box means there is nothing to render.
+func drawingBounds(cv *canvas.Canvas, doc *model.Document) contentBox {
+	var b contentBox
+
+	if doc != nil {
+		for i := range doc.Shapes {
+			s := &doc.Shapes[i]
+			if s.Hidden || s.Width <= 0 || s.Height <= 0 {
+				// Nothing is drawn for these.
+				continue
+			}
+			// A drop shadow is blitted one cell down and right of the shape,
+			// so it sticks out of the shape's own bounds by a cell.
+			sh := 0
+			if s.Shadow {
+				sh = 1
+			}
+			b.expand(s.X, s.Y, s.X+s.Width+sh, s.Y+s.Height+sh)
+		}
+
+		// A connector route can detour around shapes and pass through
+		// user-dragged waypoints, so it is not covered by the shapes' bounds.
+		for i := range doc.Connectors {
+			for _, p := range render.ConnectorPath(&doc.Connectors[i], doc) {
+				b.expand(p.X, p.Y, p.X, p.Y)
+			}
+		}
+	}
+
+	if cv != nil {
+		for p := range cv.Cells {
+			b.expand(p.X, p.Y, p.X, p.Y)
+		}
+	}
+
+	return b
+}
+
 // ExportText renders the document as plain ASCII art and writes it to a file.
+//
+// The output is limited to width*height cells starting at the document origin,
+// so content outside that area is clipped; see ExportCanvas for an export that
+// always covers the full drawing.
 func ExportText(path string, doc *model.Document, width, height int) error {
 	text := RenderToText(doc, width, height)
 	if err := os.WriteFile(path, []byte(text), 0644); err != nil {

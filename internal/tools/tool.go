@@ -28,6 +28,10 @@ type MouseEvent struct {
 	X      int // world coordinates
 	Y      int
 	Button int // 0=left, 1=middle, 2=right
+	// Alt reports whether the Alt modifier was held for this event. Terminals
+	// report Alt+click this way (there is no Shift+click), so Alt is the
+	// modifier that adds to or removes from a selection.
+	Alt bool
 }
 
 // MouseEventType enumerates mouse event types.

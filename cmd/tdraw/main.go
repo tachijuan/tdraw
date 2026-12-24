@@ -44,6 +44,10 @@ const (
 	cursorBG = "255"
 )
 
+// ansiResetSeq clears any SGR attribute, so text appended after it (overlay
+// padding) cannot inherit the colour of the cell it follows.
+const ansiResetSeq = "\x1b[0m"
+
 type appModel struct {
 	doc           *model.Document
 	cv            *canvas.Canvas
@@ -187,6 +191,17 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 	// composer: letters type the banner text, Enter generates it.
 	if m.figletPending {
 		return m.handleFigletKey(key)
+	}
+
+	// The help dialog is modal for the keys that close it: 'q' must not quit
+	// behind it and Esc must not fall through to the tool underneath.
+	if m.help.Visible() {
+		switch key {
+		case "q", "esc", "escape", "?":
+			m.help.Toggle()
+			m.err = ""
+			return m, nil
+		}
 	}
 
 	switch key {
@@ -423,7 +438,7 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	evt := tools.MouseEvent{X: wx, Y: wy, Button: mouseButton(msg.Button)}
+	evt := tools.MouseEvent{X: wx, Y: wy, Button: mouseButton(msg.Button), Alt: msg.Alt}
 	switch msg.Action {
 	case tea.MouseActionPress:
 		evt.Type = tools.MousePress
@@ -665,18 +680,71 @@ func overlayBlock(base, block string, canvasW int) string {
 
 // spliceLine replaces the display columns [start, start+width) of line with
 // replacement. Cut points are chosen at display-column boundaries so escape
-// sequences are never split.
+// sequences are never split. Canvas rows are right-trimmed, so a row very often
+// ends before `start`: it is padded out with spaces first, which keeps every
+// column of an overlay on the same screen column on every row instead of
+// starting wherever the row happened to end.
 func spliceLine(line string, start, width int, replacement string) string {
 	// Byte offset of display column `start`.
 	off := displayOffset(line, start)
 	offEnd := displayOffset(line, start+width)
 	if off < 0 {
-		return line + replacement
+		// The row ends at or before `start`; pad it up to `start` so the
+		// replacement still begins in the right column.
+		return padLineTo(line, start) + replacement
 	}
 	if offEnd < 0 {
+		// The row ends inside the replaced region: keep only the part before
+		// `start`.
 		offEnd = len(line)
 	}
 	return line[:off] + replacement + line[offEnd:]
+}
+
+// skipEscape returns the byte index just past the escape sequence that starts
+// at s[i] (which must hold 0x1b).
+func skipEscape(s string, i int) int {
+	j := i + 1
+	for j < len(s) && !((s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z')) {
+		j++
+	}
+	if j < len(s) {
+		j++
+	}
+	return j
+}
+
+// displayWidth returns the number of display columns s occupies, skipping ANSI
+// escape sequences. Canvas cells carry per-cell SGR codes, so a row's byte
+// length says nothing about where its last column sits.
+func displayWidth(s string) int {
+	w := 0
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			i = skipEscape(s, i)
+			continue
+		}
+		r, size := decodeRuneAt(s, i)
+		w += runeDisplayWidth(r)
+		i += size
+	}
+	return w
+}
+
+// padLineTo appends spaces until s occupies at least col display columns.
+func padLineTo(s string, col int) string {
+	n := col - displayWidth(s)
+	if n <= 0 {
+		return s
+	}
+	pad := strings.Repeat(" ", n)
+	// A row can end on a colour code with no text after it (a run of coloured
+	// trailing spaces is right-trimmed away, leaving the SGR sequence behind),
+	// so reset before padding or the padding inherits that colour.
+	if i := strings.LastIndexByte(s, 0x1b); i >= 0 && skipEscape(s, i) == len(s) {
+		return s + ansiResetSeq + pad
+	}
+	return s + pad
 }
 
 // displayOffset returns the byte index of display column col in s, or -1 when
@@ -688,14 +756,7 @@ func displayOffset(s string, col int) int {
 	w := 0
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {
-			j := i + 1
-			for j < len(s) && !((s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z')) {
-				j++
-			}
-			if j < len(s) {
-				j++
-			}
-			i = j
+			i = skipEscape(s, i)
 			continue
 		}
 		r, size := decodeRuneAt(s, i)
@@ -873,6 +934,19 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 	path := render.ConnectorPath(conn, shifted)
 	if len(path) >= 2 {
 		m.renderer.RenderConnectorPath(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, render.ColorSelected)
+	}
+	// Endpoint drag: draw the live route from the fixed endpoint to the cursor
+	// (or its snap target) so the line follows the drag, like the connector
+	// tool's creation preview. Drawn under the markers so the grabbable
+	// endpoint, waypoint, and snap markers stay on top.
+	if m.sel.IsConnectorDragging() {
+		if previewPath := m.sel.ConnectorDragPreviewPath(m.doc); len(previewPath) >= 2 {
+			screen := make([]connector.Pt, len(previewPath))
+			for i, p := range previewPath {
+				screen[i] = connector.Pt{X: p.X - m.cv.ViewportX, Y: p.Y - m.cv.ViewportY}
+			}
+			m.renderer.RenderConnectorPath(buf, screen, conn.Style, false, false, render.ColorSelected)
+		}
 	}
 	marker := 'o'
 	if model.ASCIIOnly() {

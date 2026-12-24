@@ -55,6 +55,8 @@ type SelectTool struct {
 	connDragSnapX     int // preview snap position for endpoint drags
 	connDragSnapY     int
 	connDragSnapOK    bool
+	connDragCurX      int // raw cursor position during endpoint drags
+	connDragCurY      int
 }
 
 // NewSelectTool creates a select tool.
@@ -100,6 +102,10 @@ func (t *SelectTool) HandleKey(key string, doc *model.Document) Tool {
 		t.ungroupSelected(doc)
 	case "f", "shift+f":
 		t.toggleFocusMode(doc)
+	case "]":
+		t.BringToFront(doc)
+	case "[":
+		t.SendToBack(doc)
 	case "left":
 		t.nudgeSelected(doc, -1, 0)
 	case "right":
@@ -126,7 +132,8 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		t.resizing = false
 		t.connDrag = connDragNone
 
-		// Shift-click: toggle shape in selection
+		// Modifying click (Alt; Shift where the terminal reports it): toggle
+		// the shape in or out of the selection instead of replacing it.
 		if isShiftClick(evt) {
 			s := HitTest(doc, evt.X, evt.Y)
 			if s != nil {
@@ -155,6 +162,7 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 				t.connDragEndpoint = ep
 				t.connDragSnapX, t.connDragSnapY = evt.X, evt.Y
 				t.connDragSnapOK = true
+				t.connDragCurX, t.connDragCurY = evt.X, evt.Y
 				return nil
 			}
 		}
@@ -257,6 +265,7 @@ func (t *SelectTool) handleConnectorPress(x, y int, doc *model.Document) bool {
 			t.connDragEndpoint = ep
 			t.connDragSnapX, t.connDragSnapY = x, y
 			t.connDragSnapOK = true
+			t.connDragCurX, t.connDragCurY = x, y
 			return true
 		}
 		// A waypoint of the selected connector?
@@ -280,6 +289,7 @@ func (t *SelectTool) handleConnectorPress(x, y int, doc *model.Document) bool {
 				t.connDragEndpoint = ep
 				t.connDragSnapX, t.connDragSnapY = x, y
 				t.connDragSnapOK = true
+				t.connDragCurX, t.connDragCurY = x, y
 				return true
 			}
 			if wi := waypointAt(sel, x, y); wi >= 0 {
@@ -308,6 +318,9 @@ func (t *SelectTool) updateConnectorDrag(x, y int, doc *model.Document) {
 	}
 	switch t.connDrag {
 	case connDragEndpoint:
+		// Track the raw cursor so the live preview route can follow it when
+		// no snap target is available.
+		t.connDragCurX, t.connDragCurY = x, y
 		// Preview the connection point the endpoint would snap to.
 		id, point := nearestConnectionPointTo(doc, x, y, connectorSnapRadius)
 		s := doc.GetShape(id)
@@ -320,8 +333,12 @@ func (t *SelectTool) updateConnectorDrag(x, y int, doc *model.Document) {
 		t.connDragSnapOK = true
 	case connDragWaypoint:
 		if t.connDragWP < 0 {
-			// Creating a new waypoint by dragging the bare line.
+			// Dragging the bare line creates ONE new waypoint: it is appended
+			// on the first motion and t.connDragWP is then handed off to its
+			// index, so every later motion moves that single corner instead of
+			// trailing a new one per event (the old "pencil effect").
 			sel.Waypoints = append(sel.Waypoints, model.Point{X: x, Y: y})
+			t.connDragWP = len(sel.Waypoints) - 1
 		} else {
 			for len(sel.Waypoints) <= t.connDragWP {
 				sel.Waypoints = append(sel.Waypoints, model.Point{})
@@ -400,6 +417,52 @@ func (t *SelectTool) ConnectorDragPreview() (x, y int, ok bool) {
 		return 0, 0, false
 	}
 	return t.connDragSnapX, t.connDragSnapY, t.connDragSnapOK
+}
+
+// ConnectorDragPreviewPath returns the live route to draw during an endpoint
+// drag: a path from the fixed endpoint's connection point (the anchor) to the
+// snapped connection point when one is available, or to the raw cursor
+// position otherwise. It returns nil when no endpoint drag is in progress or
+// the anchor shape is missing. The returned points are in world coordinates;
+// any waypoints on the connector are ignored, since they no longer describe
+// the route once an endpoint has moved.
+func (t *SelectTool) ConnectorDragPreviewPath(doc *model.Document) []connector.Pt {
+	if t.connDrag != connDragEndpoint || doc == nil {
+		return nil
+	}
+	conn := doc.GetConnector(t.connDragID)
+	if conn == nil {
+		return nil
+	}
+	// The anchor is the endpoint that is NOT being dragged.
+	anchorShapeID, anchorPoint := conn.ToShape, conn.ToPoint
+	if t.connDragEndpoint == 1 {
+		anchorShapeID, anchorPoint = conn.FromShape, conn.FromPoint
+	}
+	anchor := doc.GetShape(anchorShapeID)
+	if anchor == nil {
+		return nil
+	}
+	ax, ay := anchor.ConnectionPointWorldPos(anchorPoint)
+	from := connector.Pt{X: ax, Y: ay}
+	anchorDir := exitDirOf(anchor, anchorPoint)
+	style := routeStyleOf(conn.Router)
+	obstacles := obstaclesOf(doc)
+
+	// Snapped: route to the connection point the endpoint would re-attach to,
+	// so the preview matches the committed line's shape.
+	if t.connDragSnapOK {
+		if id, point := nearestConnectionPointTo(doc, t.connDragSnapX, t.connDragSnapY, connectorSnapRadius); id != "" {
+			if s := doc.GetShape(id); s != nil {
+				sx, sy := s.ConnectionPointWorldPos(point)
+				to := connector.Pt{X: sx, Y: sy}
+				return connector.RouteDirs(from, to, anchorDir, exitDirOf(s, point), obstacles, style)
+			}
+		}
+	}
+	// No snap target: follow the raw cursor.
+	to := connector.Pt{X: t.connDragCurX, Y: t.connDragCurY}
+	return connector.RouteDirs(from, to, anchorDir, arrivalDir(from, to), obstacles, style)
 }
 
 // deleteSelectedConnector removes the selected connector.
@@ -636,6 +699,49 @@ func (t *SelectTool) ungroupSelected(doc *model.Document) {
 	doc.UngroupShapes(s.GroupID)
 }
 
+// reindexZ moves every selected shape clear of all other shapes in the
+// document, above (front) or below (back) everything else. The new ZIndex is
+// derived from the extremes over ALL shapes, so the relative order among the
+// selected shapes themselves is preserved by the renderer's stable sort and no
+// unselected shape's stacking changes.
+func (t *SelectTool) reindexZ(doc *model.Document, front bool) {
+	if doc == nil || len(t.selectedIDs) == 0 {
+		return
+	}
+	extreme := 0
+	if len(doc.Shapes) > 0 {
+		extreme = doc.Shapes[0].ZIndex
+		for i := range doc.Shapes {
+			z := doc.Shapes[i].ZIndex
+			if front && z > extreme {
+				extreme = z
+			} else if !front && z < extreme {
+				extreme = z
+			}
+		}
+	}
+	target := extreme
+	if front {
+		target++
+	} else {
+		target--
+	}
+	for _, id := range t.selectedIDs {
+		s := doc.GetShape(id)
+		if s == nil {
+			continue
+		}
+		s.ZIndex = target
+	}
+	doc.Dirty = true
+}
+
+// BringToFront moves every selected shape above all others.
+func (t *SelectTool) BringToFront(doc *model.Document) { t.reindexZ(doc, true) }
+
+// SendToBack moves every selected shape below all others.
+func (t *SelectTool) SendToBack(doc *model.Document) { t.reindexZ(doc, false) }
+
 func (t *SelectTool) toggleFocusMode(doc *model.Document) {
 	t.focusMode = !t.focusMode
 	if doc == nil {
@@ -694,25 +800,29 @@ func (t *SelectTool) finishDragSelect(doc *model.Document) {
 	}
 	x0, y0, x1, y1 := t.SelectionRect()
 	t.selectedIDs = nil
+	// A shape is selected when its bounds INTERSECT the rectangle, not merely
+	// when its center is inside it: a marquee that clips a corner of a shape
+	// still grabs it, as in every other drawing tool. Shapes are collected in
+	// document order, so the selection is deterministic.
 	for i := range doc.Shapes {
 		s := &doc.Shapes[i]
 		if s.Hidden {
 			continue
 		}
-		// Check if shape's center is inside the selection rectangle
-		cx, cy := s.X+s.Width/2, s.Y+s.Height/2
-		if cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1 {
+		sx0, sy0 := s.X, s.Y
+		sx1, sy1 := s.X+s.Width-1, s.Y+s.Height-1
+		if sx0 <= x1 && sx1 >= x0 && sy0 <= y1 && sy1 >= y0 {
 			t.selectedIDs = append(t.selectedIDs, s.ID)
 		}
 	}
 }
 
-// isShiftClick detects shift-click from the event (placeholder — the actual
-// shift detection happens at the Bubble Tea layer which sets a flag).
+// isShiftClick reports whether the press was a modifying click that should add
+// to or remove from the selection instead of replacing it. Terminals only
+// report Alt for clicks (a shift+click is indistinguishable from a plain one),
+// so the modifier field carried by MouseEvent — Alt — is the trigger.
 func isShiftClick(evt MouseEvent) bool {
-	// The MouseEvent doesn't carry modifier info yet; this is a placeholder.
-	// In the real integration, main.go will set a field or use a different event type.
-	return false
+	return evt.Alt
 }
 
 // onResizeHandle reports whether (x, y) is on the resize handle of s: the

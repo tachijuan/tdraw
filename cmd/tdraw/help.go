@@ -110,6 +110,7 @@ func (h *HelpOverlay) Render() string {
 			{"del", "delete"},
 			{"sh+G/sh+U", "group"},
 			{"sh+F", "focus mode"},
+			{"[ / ]", "back/front"},
 		}),
 		helpColumn("Files", []entry{
 			{"ctrl+s", "save"},
@@ -145,7 +146,7 @@ func (h *HelpOverlay) Render() string {
 		col.Render(left), "  ", col.Render(middle), "  ", col.Render(right),
 	)
 
-	title := helpTitle.Render(" tdraw help - press ? to close ")
+	title := helpTitle.Render(" tdraw help - press ? or esc to close ")
 	pad := 3*helpColWidth + 4 - lipgloss.Width(title)
 	if pad > 0 {
 		title += strings.Repeat(" ", pad)
