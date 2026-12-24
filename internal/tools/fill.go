@@ -76,15 +76,59 @@ func (t *FillTool) HandleKey(key string, doc *model.Document) Tool {
 	return nil
 }
 
-// HandleMouse processes a mouse event. A left-button press flood fills the
-// clicked cell; motion and release are ignored.
+// HandleMouse processes a mouse event. A left-button press fills the shape
+// under the pointer (its interior fill character and background), or flood
+// fills the freehand layer when the click lands on empty canvas. Motion and
+// release are ignored.
 func (t *FillTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 	t.doc = doc
 	if evt.Type != MousePress || evt.Button != 0 {
 		return nil
 	}
+	// Clicking a shape fills that shape, not the canvas around it.
+	if s := HitTest(doc, evt.X, evt.Y); s != nil {
+		t.fillShape(s)
+		return nil
+	}
 	t.Fill(evt.X, evt.Y)
 	return nil
+}
+
+// fillShape paints a shape's interior with the tool's current character and
+// background colour.
+func (t *FillTool) fillShape(s *model.Shape) {
+	if s == nil {
+		return
+	}
+	char := t.drawChar()
+	if char != 0 {
+		s.FillChar = char
+	}
+	if t.bg != "" {
+		s.BGColor = t.bg
+	}
+	if t.doc != nil {
+		t.doc.Dirty = true
+	}
+	t.err = ""
+}
+
+// shapeBlocks reports whether (x, y) lies inside a visible shape, so a
+// freehand flood fill stops at shape outlines instead of leaking through them.
+func shapeBlocks(doc *model.Document, x, y int) bool {
+	if doc == nil {
+		return false
+	}
+	for i := range doc.Shapes {
+		s := &doc.Shapes[i]
+		if s.Hidden {
+			continue
+		}
+		if s.InteriorContains(x, y) {
+			return true
+		}
+	}
+	return false
 }
 
 // Fill flood fills the region containing (x, y) and returns the number of cells
@@ -150,6 +194,11 @@ func (t *FillTool) Fill(x, y int) int {
 				continue
 			}
 			visited[next] = true
+			// Shapes are walls: the fill stops at their outline instead of
+			// flooding through the whole canvas.
+			if shapeBlocks(t.doc, next.x, next.y) {
+				continue
+			}
 			if cellRune(cv, next.x, next.y) != target {
 				continue
 			}

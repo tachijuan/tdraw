@@ -34,10 +34,10 @@ func (r *Renderer) renderAdvancedShape(buf *CellBuffer, shape *model.Shape, fg s
 	}
 }
 
-// renderDiamondOutline draws a symmetric diamond: the widest row is the
-// vertical centre, the top and bottom rows are single vertices. Edges use '/'
-// and '\' so all four sides read as diagonals; the interior is joined with the
-// border's horizontal character.
+// renderDiamondOutline draws a symmetric, hollow diamond: the widest row is
+// the vertical centre, the top and bottom rows are single vertices. Edges use
+// '/' and '\' so all four sides read as diagonals; the interior is left empty
+// so the shape is an outline, not a solid block.
 func renderDiamondOutline(x0, y0, w, h int, horiz rune, put func(int, int, rune)) {
 	cx := x0 + (w-1)/2
 	maxHalf := (w - 1) / 2
@@ -70,11 +70,8 @@ func renderDiamondOutline(x0, y0, w, h int, horiz rune, put func(int, int, rune)
 
 		put(cx-half, y, lChar)
 		put(cx+half, y, rChar)
-		// Join the edges with horizontal characters.
-		for x := cx - half + 1; x < cx+half; x++ {
-			put(x, y, horiz)
-		}
 	}
+	_ = horiz // kept for signature symmetry; the diamond is hollow
 }
 
 // renderEllipseOutline draws a smooth, symmetric ellipse inscribed in the

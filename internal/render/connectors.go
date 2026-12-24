@@ -68,10 +68,28 @@ func (r *Renderer) RenderConnector(buf *CellBuffer, conn *model.Connector, doc *
 	if r == nil || buf == nil || conn == nil || doc == nil {
 		return
 	}
+	path := ConnectorPath(conn, doc)
+	if path == nil {
+		return
+	}
+	fg := ""
+	if fromShape := doc.GetShape(conn.FromShape); fromShape != nil && fromShape.FGColor != "" {
+		fg = fromShape.FGColor
+	}
+	r.RenderConnectorPath(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, fg)
+}
+
+// ConnectorPath computes the routed cell path of a connector, honouring any
+// user-dragged waypoints. It returns nil when an endpoint shape is missing.
+// The renderer and the select tool share it so hit-testing matches drawing.
+func ConnectorPath(conn *model.Connector, doc *model.Document) []connector.Pt {
+	if conn == nil || doc == nil {
+		return nil
+	}
 	fromShape := doc.GetShape(conn.FromShape)
 	toShape := doc.GetShape(conn.ToShape)
 	if fromShape == nil || toShape == nil {
-		return
+		return nil
 	}
 
 	fx, fy := fromShape.ConnectionPointWorldPos(conn.FromPoint)
@@ -79,18 +97,19 @@ func (r *Renderer) RenderConnector(buf *CellBuffer, conn *model.Connector, doc *
 	fromDir := exitDir(fromShape, conn.FromPoint)
 	toDir := exitDir(toShape, conn.ToPoint)
 
-	path := connector.RouteDirs(
+	waypoints := make([]connector.Pt, 0, len(conn.Waypoints))
+	for _, wp := range conn.Waypoints {
+		waypoints = append(waypoints, connector.Pt{X: wp.X, Y: wp.Y})
+	}
+
+	return connector.RouteVia(
 		connector.Pt{X: fx, Y: fy},
+		waypoints,
 		connector.Pt{X: tx, Y: ty},
 		fromDir, toDir,
 		obstaclesOf(doc),
 		routeStyleOf(conn.Router),
 	)
-	fg := ""
-	if fromShape.FGColor != "" {
-		fg = fromShape.FGColor
-	}
-	r.RenderConnectorPath(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, fg)
 }
 
 // RenderConnectorPath draws an already-computed route.

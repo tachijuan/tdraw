@@ -24,6 +24,12 @@ func (c ConnectorRouter) String() string {
 	}
 }
 
+// Point is a 2D cell coordinate in world space.
+type Point struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+}
+
 // Connector links two shapes via connection points.
 type Connector struct {
 	ID         string          `json:"id"`
@@ -36,6 +42,9 @@ type Connector struct {
 	ArrowStart bool            `json:"arrowStart"`
 	ArrowEnd   bool            `json:"arrowEnd"`
 	Label      string          `json:"label,omitempty"`
+	// Waypoints are user-dragged reroute corners: the routed path is forced
+	// through them in order. Empty for automatically routed connectors.
+	Waypoints []Point `json:"waypoints,omitempty"`
 }
 
 // NewConnector creates a new connector with a generated UUID.
@@ -54,5 +63,9 @@ func NewConnector(fromShape string, fromPoint int, toShape string, toPoint int) 
 // Clone returns a deep copy of the connector.
 func (c *Connector) Clone() *Connector {
 	cl := *c
+	if c.Waypoints != nil {
+		cl.Waypoints = make([]Point, len(c.Waypoints))
+		copy(cl.Waypoints, c.Waypoints)
+	}
 	return &cl
 }

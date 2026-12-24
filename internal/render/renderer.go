@@ -131,15 +131,44 @@ func (r *Renderer) renderBody(buf *CellBuffer, shape *model.Shape, selected bool
 }
 
 // renderFill paints the interior of the shape with its fill character and
-// background color. Shapes without a border use their whole bounds.
+// background color. For non-rectangular shapes (diamond, circle, ellipse,
+// parallelogram) the fill is clipped to the drawn outline, so the bounding
+// box corners are never painted.
 func (r *Renderer) renderFill(buf *CellBuffer, shape *model.Shape) {
-	ix, iy, iw, ih := interiorOf(shape)
-	if iw <= 0 || ih <= 0 {
+	x0, y0, w, h := shape.Bounds()
+	if w <= 0 || h <= 0 {
 		return
 	}
 	fill := shape.FillChar
 	if fill == 0 || fill == BlankRune {
 		fill = BlankRune
+	}
+	clipped := shape.Type == model.ShapeDiamond ||
+		shape.Type == model.ShapeCircle ||
+		shape.Type == model.ShapeEllipse ||
+		shape.Type == model.ShapeParallelogram
+	if clipped {
+		// Slanted outlines shift the interior per row — a parallelogram spans
+		// w+h-1 columns — so the fill walks a padded box and keeps only cells
+		// inside the drawn outline; the outline is drawn afterwards over them.
+		pad := h
+		for y := y0; y < y0+h; y++ {
+			for x := x0 - pad; x < x0+w+pad; x++ {
+				if !shape.InteriorContains(x, y) {
+					continue
+				}
+				buf.Set(x, y, Cell{
+					Rune:    fill,
+					FGColor: shape.FGColor,
+					BGColor: shape.BGColor,
+				})
+			}
+		}
+		return
+	}
+	ix, iy, iw, ih := interiorOf(shape)
+	if iw <= 0 || ih <= 0 {
+		return
 	}
 	for y := iy; y < iy+ih; y++ {
 		for x := ix; x < ix+iw; x++ {

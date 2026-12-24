@@ -64,6 +64,30 @@ A powerful terminal-based ASCII drawing application inspired by Monodraw, built 
 - Diamond, circle, and parallelogram shapes are drawn by dragging,
   just like rectangles, and can be resized the same way
 
+### Connectors (select mode)
+- Click a connector's line to select it (highlighted in yellow)
+- Drag an endpoint (marked `o`) to re-attach it to another
+  connection point; a `*` preview shows where it will snap
+- Drag the line itself to re-route it through a new corner
+  (waypoints are marked `+` and persist in saved files)
+- `Delete` removes the selected connector
+
+### Text Editing
+- Double-click any shape to type text inside it (like Monodraw)
+- Enter for a new line, Esc to finish, Ctrl+L to change alignment
+
+### Fill
+- Click inside a shape to fill its interior (clipped to the shape's
+  outline — diamonds and parallelograms fill correctly, no corner
+  leaks)
+- Click empty canvas to flood-fill freehand cells; shapes act as
+  walls so the fill stops at their outlines
+
+### Undo
+- Every gesture (fill, draw, move, resize, connector edit, delete,
+  figlet, text editing) is one undo step
+- Ctrl+Z / Ctrl+Y undo and redo, up to 100 levels deep
+
 ### Quit Safety
 - Quitting with unsaved changes asks for confirmation
 - Press `q` (or `y`) again to confirm, `n` or Esc to keep drawing

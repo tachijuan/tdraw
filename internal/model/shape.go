@@ -73,6 +73,110 @@ func (s *Shape) ContainsPoint(px, py int) bool {
 		py >= s.Y && py < s.Y+s.Height
 }
 
+// InteriorContains reports whether (px, py) lies inside the shape's visible
+// outline. For rectangular shapes it is the bounding box; for diamonds,
+// circles/ellipses and parallelograms it follows the drawn geometry, so fills
+// and hit tests do not leak into the corners of the bounding box.
+func (s *Shape) InteriorContains(px, py int) bool {
+	switch s.Type {
+	case ShapeDiamond:
+		return diamondContains(s, px, py)
+	case ShapeCircle, ShapeEllipse:
+		return ellipseContains(s, px, py)
+	case ShapeParallelogram:
+		return parallelogramContains(s, px, py)
+	default:
+		return s.ContainsPoint(px, py)
+	}
+}
+
+// diamondContains matches renderDiamondOutline's row geometry: the half-width
+// shrinks linearly from the centre row to zero at the tips.
+func diamondContains(s *Shape, px, py int) bool {
+	x0, y0, w, h := s.Bounds()
+	if py < y0 || py >= y0+h {
+		return false
+	}
+	row := py - y0
+	cx := x0 + (w-1)/2
+	maxHalf := (w - 1) / 2
+	d := 2*row - (h - 1)
+	if d < 0 {
+		d = -d
+	}
+	half := 0
+	if h > 1 {
+		half = (maxHalf*(h-1-d) + (h-1)/2) / (h - 1)
+	} else {
+		half = maxHalf
+	}
+	return px >= cx-half && px <= cx+half
+}
+
+// ellipseContains matches renderEllipseOutline's row geometry.
+func ellipseContains(s *Shape, px, py int) bool {
+	x0, y0, w, h := s.Bounds()
+	if py < y0 || py >= y0+h {
+		return false
+	}
+	row := py - y0
+	cx := x0 + (w-1)/2
+	halfW := float64(w-1) / 2
+	ny := (2*float64(row) - float64(h-1)) / maxF(1, float64(h-1))
+	v := 1 - ny*ny
+	if v < 0 {
+		v = 0
+	}
+	half := int(roundF(halfW * sqrtF(v)))
+	return px >= cx-half && px <= cx+half
+}
+
+// parallelogramContains matches renderParallelogramOutline's geometry: the
+// top edge is skewed right by h-1 cells relative to the bottom edge.
+func parallelogramContains(s *Shape, px, py int) bool {
+	x0, y0, w, h := s.Bounds()
+	if py < y0 || py >= y0+h {
+		return false
+	}
+	skew := h - 1
+	if skew < 0 {
+		skew = 0
+	}
+	// Shift of the left edge at this row: skew at the top, 0 at the bottom.
+	shift := 0
+	if h > 1 {
+		shift = (skew*(y0+h-1-py) + (h-1)/2) / (h - 1)
+	}
+	left := x0 + shift
+	return px >= left && px <= left+w-1
+}
+
+func maxF(a, b float64) float64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func roundF(v float64) float64 {
+	if v >= 0 {
+		return float64(int(v + 0.5))
+	}
+	return float64(int(v - 0.5))
+}
+
+func sqrtF(v float64) float64 {
+	if v <= 0 {
+		return 0
+	}
+	// Newton's method; good enough for cell-sized geometry.
+	x := v
+	for i := 0; i < 20; i++ {
+		x = (x + v/x) / 2
+	}
+	return x
+}
+
 // ConnectionPointWorldPos returns the world coordinates of a connection point.
 func (s *Shape) ConnectionPointWorldPos(idx int) (int, int) {
 	if idx < 0 || idx >= len(s.Connections) {

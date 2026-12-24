@@ -1,14 +1,26 @@
 package tools
 
 import (
+	"github.com/juan/tdraw/internal/connector"
 	"github.com/juan/tdraw/internal/model"
+	"github.com/juan/tdraw/internal/render"
 )
 
 // MinResizeSize is the smallest a shape may be resized to. Two cells is the
 // minimum that still draws four distinct border corners.
 const MinResizeSize = 2
 
-// SelectTool selects, moves, resizes, groups, and deletes shapes.
+// connectorDragKind identifies what part of a connector is being dragged.
+type connectorDragKind int
+
+const (
+	connDragNone     connectorDragKind = iota
+	connDragEndpoint                   // re-attach an endpoint to another connection point
+	connDragWaypoint                   // re-route through a dragged corner
+)
+
+// SelectTool selects, moves, resizes, groups, and deletes shapes, and selects,
+// re-attaches, re-routes, and deletes connectors.
 type SelectTool struct {
 	doc         *model.Document
 	selectedIDs []string // ordered list of selected shape IDs
@@ -33,6 +45,16 @@ type SelectTool struct {
 	resizeStartY int
 	resizeStartW int
 	resizeStartH int
+
+	// connector selection and dragging
+	selectedConnector string
+	connDrag          connectorDragKind
+	connDragID        string
+	connDragEndpoint  int // 0 = from, 1 = to (for connDragEndpoint)
+	connDragWP        int // index of the waypoint being moved
+	connDragSnapX     int // preview snap position for endpoint drags
+	connDragSnapY     int
+	connDragSnapOK    bool
 }
 
 // NewSelectTool creates a select tool.
@@ -70,6 +92,7 @@ func (t *SelectTool) HandleKey(key string, doc *model.Document) Tool {
 	case "delete", "backspace":
 		t.deleteSelected()
 	case "escape":
+		t.selectedConnector = ""
 		t.selectedIDs = nil
 	case "shift+g":
 		t.groupSelected(doc)
@@ -101,6 +124,7 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		t.moved = false
 		t.selecting = false
 		t.resizing = false
+		t.connDrag = connDragNone
 
 		// Shift-click: toggle shape in selection
 		if isShiftClick(evt) {
@@ -121,10 +145,30 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 			return nil
 		}
 
+		// An endpoint of the selected connector takes priority over shapes:
+		// endpoints sit on shape borders, so the shape hit test would
+		// otherwise swallow the grab. Dragging it re-attaches the endpoint.
+		if sel := t.GetConnector(doc); sel != nil {
+			if ep, ok := endpointAt(doc, sel, evt.X, evt.Y); ok {
+				t.connDrag = connDragEndpoint
+				t.connDragID = sel.ID
+				t.connDragEndpoint = ep
+				t.connDragSnapX, t.connDragSnapY = evt.X, evt.Y
+				t.connDragSnapOK = true
+				return nil
+			}
+		}
+
 		s := HitTest(doc, evt.X, evt.Y)
 		if s == nil {
+			// No shape: try connector interactions before falling back to a
+			// drag-select rectangle.
+			if t.handleConnectorPress(evt.X, evt.Y, doc) {
+				return nil
+			}
 			// Start drag-select rectangle
 			t.selectedIDs = nil
+			t.selectedConnector = ""
 			t.selecting = true
 			t.selStartX, t.selStartY = evt.X, evt.Y
 			t.selEndX, t.selEndY = evt.X, evt.Y
@@ -134,6 +178,7 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		// If clicking an already-selected shape, keep selection for group move
 		if !t.isSelected(s.ID) {
 			t.selectedIDs = []string{s.ID}
+			t.selectedConnector = ""
 		}
 		t.dragging = true
 		t.lastX, t.lastY = evt.X, evt.Y
@@ -141,6 +186,11 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 	case MouseMove:
 		if t.selecting {
 			t.selEndX, t.selEndY = evt.X, evt.Y
+			return nil
+		}
+		if t.connDrag != connDragNone && doc != nil {
+			t.updateConnectorDrag(evt.X, evt.Y, doc)
+			t.moved = true
 			return nil
 		}
 		if t.resizing && doc != nil {
@@ -180,11 +230,308 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 			t.selEndX, t.selEndY = evt.X, evt.Y
 			t.finishDragSelect(doc)
 		}
+		if t.connDrag != connDragNone {
+			t.finishConnectorDrag(doc)
+		}
 		t.dragging = false
 		t.selecting = false
 		t.resizing = false
+		t.connDrag = connDragNone
 	}
 	return nil
+}
+
+// handleConnectorPress tries a connector interaction at (x, y): dragging an
+// endpoint of an already-selected connector, moving a waypoint of it, or
+// selecting the connector under the pointer. It reports whether one matched.
+func (t *SelectTool) handleConnectorPress(x, y int, doc *model.Document) bool {
+	if doc == nil {
+		return false
+	}
+	sel := t.GetConnector(doc)
+	if sel != nil {
+		// Endpoint of the selected connector?
+		if ep, ok := endpointAt(doc, sel, x, y); ok {
+			t.connDrag = connDragEndpoint
+			t.connDragID = sel.ID
+			t.connDragEndpoint = ep
+			t.connDragSnapX, t.connDragSnapY = x, y
+			t.connDragSnapOK = true
+			return true
+		}
+		// A waypoint of the selected connector?
+		if wi := waypointAt(sel, x, y); wi >= 0 {
+			t.connDrag = connDragWaypoint
+			t.connDragID = sel.ID
+			t.connDragWP = wi
+			return true
+		}
+	}
+	// Select any connector whose path passes near (x, y).
+	if id := connectorAt(doc, x, y); id != "" {
+		t.selectedIDs = nil
+		t.selectedConnector = id
+		sel := doc.GetConnector(id)
+		if sel != nil {
+			// If the press was on an endpoint, start re-attaching immediately.
+			if ep, ok := endpointAt(doc, sel, x, y); ok {
+				t.connDrag = connDragEndpoint
+				t.connDragID = id
+				t.connDragEndpoint = ep
+				t.connDragSnapX, t.connDragSnapY = x, y
+				t.connDragSnapOK = true
+				return true
+			}
+			if wi := waypointAt(sel, x, y); wi >= 0 {
+				t.connDrag = connDragWaypoint
+				t.connDragID = id
+				t.connDragWP = wi
+				return true
+			}
+			// Dragging the bare line starts a reroute: a new waypoint is
+			// created at the drag position (connDragWP -1 means "create").
+			t.connDrag = connDragWaypoint
+			t.connDragID = id
+			t.connDragWP = -1
+		}
+		return true
+	}
+	return false
+}
+
+// updateConnectorDrag tracks an in-progress connector drag.
+func (t *SelectTool) updateConnectorDrag(x, y int, doc *model.Document) {
+	sel := doc.GetConnector(t.connDragID)
+	if sel == nil {
+		t.connDrag = connDragNone
+		return
+	}
+	switch t.connDrag {
+	case connDragEndpoint:
+		// Preview the connection point the endpoint would snap to.
+		id, point := nearestConnectionPointTo(doc, x, y, connectorSnapRadius)
+		s := doc.GetShape(id)
+		if id == "" || s == nil {
+			t.connDragSnapOK = false
+			t.connDragSnapX, t.connDragSnapY = x, y
+			break
+		}
+		t.connDragSnapX, t.connDragSnapY = s.ConnectionPointWorldPos(point)
+		t.connDragSnapOK = true
+	case connDragWaypoint:
+		if t.connDragWP < 0 {
+			// Creating a new waypoint by dragging the bare line.
+			sel.Waypoints = append(sel.Waypoints, model.Point{X: x, Y: y})
+		} else {
+			for len(sel.Waypoints) <= t.connDragWP {
+				sel.Waypoints = append(sel.Waypoints, model.Point{})
+			}
+			sel.Waypoints[t.connDragWP] = model.Point{X: x, Y: y}
+		}
+		doc.Dirty = true
+	}
+}
+
+// finishConnectorDrag commits an in-progress connector drag.
+func (t *SelectTool) finishConnectorDrag(doc *model.Document) {
+	sel := doc.GetConnector(t.connDragID)
+	if sel == nil {
+		return
+	}
+	switch t.connDrag {
+	case connDragEndpoint:
+		if t.connDragSnapOK {
+			shapeID, point := nearestConnectionPointTo(doc, t.connDragSnapX, t.connDragSnapY, connectorSnapRadius)
+			if shapeID != "" {
+				if t.connDragEndpoint == 0 {
+					sel.FromShape, sel.FromPoint = shapeID, point
+				} else {
+					sel.ToShape, sel.ToPoint = shapeID, point
+				}
+				// The manual route no longer applies once endpoints move.
+				sel.Waypoints = nil
+				doc.Dirty = true
+			}
+		}
+	case connDragWaypoint:
+		// Waypoints were updated live during the drag; drop trailing
+		// duplicates if the drag created extra empty entries.
+		wps := sel.Waypoints[:0]
+		for _, wp := range sel.Waypoints {
+			if wp.X != 0 || wp.Y != 0 || len(wps) == 0 {
+				wps = append(wps, wp)
+			}
+		}
+		sel.Waypoints = wps
+		doc.Dirty = true
+	}
+}
+
+// connectorSnapRadius is how close a dropped endpoint must be to a connection
+// point to re-attach (Manhattan distance).
+const connectorSnapRadius = 3
+
+// GetConnector returns the selected connector, or nil.
+func (t *SelectTool) GetConnector(doc *model.Document) *model.Connector {
+	if doc == nil || t.selectedConnector == "" {
+		return nil
+	}
+	return doc.GetConnector(t.selectedConnector)
+}
+
+// SelectedConnectorID returns the selected connector's ID, or "".
+func (t *SelectTool) SelectedConnectorID() string { return t.selectedConnector }
+
+// SetSelectedConnector selects a connector by ID ("" clears it).
+func (t *SelectTool) SetSelectedConnector(id string) {
+	t.selectedConnector = id
+	if id != "" {
+		t.selectedIDs = nil
+	}
+}
+
+// IsConnectorDragging reports whether a connector part is being dragged.
+func (t *SelectTool) IsConnectorDragging() bool { return t.connDrag != connDragNone }
+
+// ConnectorDragPreview returns the snap target of an endpoint drag, for
+// highlighting during the drag.
+func (t *SelectTool) ConnectorDragPreview() (x, y int, ok bool) {
+	if t.connDrag != connDragEndpoint {
+		return 0, 0, false
+	}
+	return t.connDragSnapX, t.connDragSnapY, t.connDragSnapOK
+}
+
+// deleteSelectedConnector removes the selected connector.
+func (t *SelectTool) deleteSelectedConnector(doc *model.Document) bool {
+	if doc == nil || t.selectedConnector == "" {
+		return false
+	}
+	doc.RemoveConnector(t.selectedConnector)
+	t.selectedConnector = ""
+	return true
+}
+
+// endpointAt reports which endpoint (0 = from, 1 = to) of conn is at (x, y).
+func endpointAt(doc *model.Document, conn *model.Connector, x, y int) (int, bool) {
+	if s := doc.GetShape(conn.FromShape); s != nil {
+		px, py := s.ConnectionPointWorldPos(conn.FromPoint)
+		if manhattan(px-x, py-y) <= 1 {
+			return 0, true
+		}
+	}
+	if s := doc.GetShape(conn.ToShape); s != nil {
+		px, py := s.ConnectionPointWorldPos(conn.ToPoint)
+		if manhattan(px-x, py-y) <= 1 {
+			return 1, true
+		}
+	}
+	return 0, false
+}
+
+// waypointAt returns the index of the waypoint of conn nearest to (x, y), or
+// -1 when none is close enough.
+func waypointAt(conn *model.Connector, x, y int) int {
+	best, bestD := -1, connectorSnapRadius+1
+	for i, wp := range conn.Waypoints {
+		if d := manhattan(wp.X-x, wp.Y-y); d <= bestD {
+			best, bestD = i, d
+		}
+	}
+	return best
+}
+
+// connectorAt returns the ID of a connector whose routed path passes within
+// one cell of (x, y), or "".
+func connectorAt(doc *model.Document, x, y int) string {
+	for i := range doc.Connectors {
+		conn := &doc.Connectors[i]
+		path := render.ConnectorPath(conn, doc)
+		if nearConnectorPath(path, x, y) {
+			return conn.ID
+		}
+	}
+	return ""
+}
+
+// nearestConnectionPointTo returns the connection point nearest to (x, y)
+// within maxDist (Manhattan), or ("", 0) when none is close.
+func nearestConnectionPointTo(doc *model.Document, x, y int, maxDist int) (string, int) {
+	bestID, bestPoint, bestD := "", 0, maxDist+1
+	for i := range doc.Shapes {
+		s := &doc.Shapes[i]
+		if s.Hidden {
+			continue
+		}
+		for j := range s.Connections {
+			px, py := s.ConnectionPointWorldPos(j)
+			if d := manhattan(px-x, py-y); d < bestD {
+				bestID, bestPoint, bestD = s.ID, j, d
+			}
+		}
+	}
+	return bestID, bestPoint
+}
+
+// nearestConnectionPointDistTo is nearestConnectionPointTo with the distance
+// returned as well, for callers that need to verify the snap succeeded.
+func nearestConnectionPointDistTo(doc *model.Document, x, y int, maxDist int) (string, int, int) {
+	bestID, bestPoint, bestD := "", 0, maxDist+1
+	for i := range doc.Shapes {
+		s := &doc.Shapes[i]
+		if s.Hidden {
+			continue
+		}
+		for j := range s.Connections {
+			px, py := s.ConnectionPointWorldPos(j)
+			if d := manhattan(px-x, py-y); d < bestD {
+				bestID, bestPoint, bestD = s.ID, j, d
+			}
+		}
+	}
+	return bestID, bestPoint, bestD
+}
+
+// nearConnectorPath reports whether (x, y) lies on or adjacent to any segment
+// of the routed path.
+func nearConnectorPath(path []connector.Pt, x, y int) bool {
+	for _, seg := range connector.Segments(path) {
+		if nearSegment(seg.From, seg.To, x, y) {
+			return true
+		}
+	}
+	return false
+}
+
+// nearSegment reports whether (px, py) is within one cell of segment a-b.
+// Every cell of the segment is walked and its 3x3 neighbourhood checked, so
+// clicking one cell off a straight line still grabs it.
+func nearSegment(a, b connector.Pt, px, py int) bool {
+	x, y := a.X, a.Y
+	for {
+		if manhattan(x-px, y-py) <= 1 {
+			return true
+		}
+		if x == b.X && y == b.Y {
+			return false
+		}
+		// Step one cell towards b along the dominant axis; segments are
+		// axis-aligned or 45-degree diagonals.
+		if x != b.X {
+			if x < b.X {
+				x++
+			} else {
+				x--
+			}
+		}
+		if y != b.Y {
+			if y < b.Y {
+				y++
+			} else {
+				y--
+			}
+		}
+	}
 }
 
 // SelectedID returns the first selected shape's ID, or "".
@@ -326,6 +673,12 @@ func (t *SelectTool) nudgeSelected(doc *model.Document, dx, dy int) {
 func (t *SelectTool) deleteSelected() {
 	doc := t.doc
 	if doc == nil {
+		return
+	}
+	// With no shapes selected, delete acts on a selected connector.
+	if len(t.selectedIDs) == 0 && t.selectedConnector != "" {
+		t.deleteSelectedConnector(doc)
+		t.dragging = false
 		return
 	}
 	for _, id := range t.selectedIDs {

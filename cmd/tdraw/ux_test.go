@@ -239,7 +239,7 @@ func TestAppHelpOverlayAligned(t *testing.T) {
 			break
 		}
 	}
-	for _, want := range []string{"figlet banner", "parallelogram", "ascii/extended", "edit figlet"} {
+	for _, want := range []string{"figlet", "parallelogram", "ascii mode", "edit text"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help overlay missing %q", want)
 		}

@@ -85,6 +85,9 @@ type appModel struct {
 	// confirmQuit asks the user to confirm quitting with unsaved changes.
 	confirmQuit bool
 
+	// txBefore is the document snapshot opening the current editing gesture.
+	txBefore *model.Document
+
 	err      string
 	quitting bool
 }
@@ -171,6 +174,11 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.text.HandleKey(key, m.doc)
+		// Ending the edit closes the transaction that opened with it, so the
+		// whole editing session is one undo step.
+		if !m.text.Editing() {
+			m.commitTransaction()
+		}
 		m.err = ""
 		return m, nil
 	}
@@ -301,10 +309,14 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// Key-driven tool actions (delete, group, nudge, ...) run inside a
+	// transaction so each keypress that changes the document is one undo step.
+	m.beginTransaction()
 	m.err = ""
 	if active := m.tm.Active(); active != nil {
 		active.HandleKey(key, m.doc)
 	}
+	m.commitTransaction()
 	return m, nil
 }
 
@@ -318,6 +330,7 @@ func (m *appModel) isDoubleClick(x, y int) bool {
 // startFigletEdit re-opens an existing banner for editing: the composer takes
 // over with the banner's source text, and Enter replaces the shape in place.
 func (m *appModel) startFigletEdit(s *model.Shape) {
+	m.beginTransaction()
 	m.figletPending = true
 	m.figletBuf = s.Source
 	m.figletX, m.figletY = s.X, s.Y
@@ -350,10 +363,12 @@ func (m *appModel) handleFigletKey(key string) (tea.Model, tea.Cmd) {
 		} else {
 			m.err = "Figlet: nothing to generate"
 		}
+		m.commitTransaction()
 		m.figletPending = false
 		m.figletBuf = ""
 		return m, nil
 	case "escape", "esc":
+		m.commitTransaction()
 		m.figletPending = false
 		m.figletBuf = ""
 		m.figletEditID = ""
@@ -429,6 +444,7 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// the text (see handleFigletKey).
 	if ft, ok := active.(*tools.FigletTool); ok {
 		if evt.Type == tools.MousePress && evt.Button == 0 {
+			m.beginTransaction()
 			m.figletBuf = ""
 			m.figletX, m.figletY = wx, wy
 			m.figletEditID = ""
@@ -439,18 +455,34 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Double-clicking a figlet banner in select mode re-opens it for editing.
-	if evt.Type == tools.MousePress && evt.Button == 0 &&
-		active.Key() == m.sel.Key() && m.isDoubleClick(wx, wy) {
-		if s := tools.HitTest(m.doc, wx, wy); s != nil && s.Source != "" {
-			m.startFigletEdit(s)
-			return m, nil
+	// Double-clicking a shape in select mode edits it: figlet banners re-open
+	// their composer, any other shape opens its text editor (like Monodraw).
+	// Only presses count towards the double-click window, so a press that
+	// follows a release at the same cell (e.g. grabbing a resize handle right
+	// after drawing) is not mistaken for a double-click.
+	if evt.Type == tools.MousePress && evt.Button == 0 {
+		wasDouble := active.Key() == m.sel.Key() && m.isDoubleClick(wx, wy)
+		m.lastClickTime = time.Now()
+		m.lastClickX, m.lastClickY = wx, wy
+		if wasDouble {
+			if s := tools.HitTest(m.doc, wx, wy); s != nil {
+				if s.Source != "" {
+					m.startFigletEdit(s)
+					return m, nil
+				}
+				m.beginTransaction()
+				m.tm.SetActive(m.text.Key(), m.doc)
+				m.text.Begin(m.doc, s.ID)
+				m.err = "Editing text — Enter for newline, Esc to finish"
+				return m, nil
+			}
 		}
 	}
-	m.lastClickTime = time.Now()
-	m.lastClickX, m.lastClickY = wx, wy
 
 	stroking := m.pencil.IsDrawing() || m.eraser.IsDrawing()
+	if evt.Type == tools.MousePress {
+		m.beginTransaction()
+	}
 	active.HandleMouse(evt, m.doc)
 
 	switch evt.Type {
@@ -464,6 +496,12 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	if evt.Type != tools.MouseRelease {
 		return m, nil
+	}
+
+	// Commit the press-to-release transaction to the undo history — unless the
+	// press opened a text-editing session, which commits when it ends.
+	if !m.text.Editing() {
+		m.commitTransaction()
 	}
 
 	// A freehand stroke can reach outside the canvas; grow the canvas so the
@@ -561,6 +599,7 @@ func (m *appModel) View() string {
 	m.paintConnectionPointHints(buf, shifted)
 	// Connectors are drawn on top of the shapes they link.
 	m.renderer.RenderConnectors(buf, shifted)
+	m.paintConnectorSelection(buf, shifted)
 	m.paintConnectorPreview(buf)
 	// Live preview of any shape tool's in-progress drag.
 	for _, p := range []*model.Shape{m.rect.Preview(), m.diamond.Preview(), m.circle.Preview(), m.parallelogram.Preview()} {
@@ -575,22 +614,125 @@ func (m *appModel) View() string {
 	m.paintFigletPreview(buf)
 	m.paintTextCursor(buf)
 
+	canvasOut := buf.Render()
+
+	// The help overlay is composited over the canvas, not appended below it,
+	// so it floats above the drawing like a dialog.
+	if m.help.Visible() {
+		canvasOut = overlayBlock(canvasOut, m.help.Render(), cw)
+	}
+
 	var sb strings.Builder
 	for _, l := range lines {
 		sb.WriteString(l)
 		sb.WriteByte('\n')
 	}
-	sb.WriteString(buf.Render())
+	sb.WriteString(canvasOut)
 	sb.WriteString(m.statusBar(cw))
 
-	// Show help overlay if visible
-	if m.help.Visible() {
-		helpText := m.help.Render()
-		sb.WriteString("\n")
-		sb.WriteString(helpText)
-	}
-
 	return sb.String()
+}
+
+// overlayBlock draws block over base, centred horizontally and pinned two
+// rows from the top. Both are newline-separated text; base lines are edited
+// in place at display-column boundaries so their ANSI styling survives. Lines
+// of block that fall past the bottom of base are dropped.
+func overlayBlock(base, block string, canvasW int) string {
+	baseLines := strings.Split(base, "\n")
+	blockLines := strings.Split(block, "\n")
+
+	blockW := 0
+	for _, l := range blockLines {
+		if w := lipgloss.Width(l); w > blockW {
+			blockW = w
+		}
+	}
+	startX := (canvasW - blockW) / 2
+	if startX < 0 {
+		startX = 0
+	}
+	topY := 2
+
+	for bi, bl := range blockLines {
+		y := topY + bi
+		if y >= len(baseLines) {
+			break // overlay taller than the canvas: clip it
+		}
+		baseLines[y] = spliceLine(baseLines[y], startX, blockW, bl)
+	}
+	return strings.Join(baseLines, "\n")
+}
+
+// spliceLine replaces the display columns [start, start+width) of line with
+// replacement. Cut points are chosen at display-column boundaries so escape
+// sequences are never split.
+func spliceLine(line string, start, width int, replacement string) string {
+	// Byte offset of display column `start`.
+	off := displayOffset(line, start)
+	offEnd := displayOffset(line, start+width)
+	if off < 0 {
+		return line + replacement
+	}
+	if offEnd < 0 {
+		offEnd = len(line)
+	}
+	return line[:off] + replacement + line[offEnd:]
+}
+
+// displayOffset returns the byte index of display column col in s, or -1 when
+// col is beyond the end of s.
+func displayOffset(s string, col int) int {
+	if col <= 0 {
+		return 0
+	}
+	w := 0
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			j := i + 1
+			for j < len(s) && !((s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z')) {
+				j++
+			}
+			if j < len(s) {
+				j++
+			}
+			i = j
+			continue
+		}
+		r, size := decodeRuneAt(s, i)
+		rw := runeDisplayWidth(r)
+		if w+rw > col {
+			return i
+		}
+		w += rw
+		i += size
+	}
+	return -1
+}
+
+func decodeRuneAt(s string, i int) (rune, int) {
+	for j := i; j < len(s); j++ {
+		b := s[j]
+		switch {
+		case b&0xF0 == 0xF0:
+			return '�', 4
+		case b&0xE0 == 0xE0:
+			return '�', 3
+		case b&0xC0 == 0xC0:
+			return '�', 2
+		default:
+			return rune(b), 1
+		}
+	}
+	return '�', 1
+}
+
+func runeDisplayWidth(r rune) int {
+	// Only ASCII and box-drawing glyphs appear on the canvas; both are one
+	// column wide. Wide CJK input is not part of the drawing surface.
+	if r == 0 {
+		return 0
+	}
+	return 1
 }
 
 // selectedID returns the ID of the selected shape, or "".
@@ -717,6 +859,46 @@ func (m *appModel) paintConnectorPreview(buf *render.CellBuffer) {
 	}
 	start, end := t.Arrows()
 	m.renderer.RenderConnectorPath(buf, screen, t.Style(), start, end, "")
+}
+
+// paintConnectorSelection highlights the selected connector: its whole path is
+// redrawn in the selection colour, its endpoints and waypoints get grabbable
+// markers, and an endpoint drag shows where it would re-attach.
+func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *model.Document) {
+	conn := m.sel.GetConnector(m.doc)
+	if conn == nil {
+		return
+	}
+	// Redraw the routed path in the selection colour over the normal render.
+	path := render.ConnectorPath(conn, shifted)
+	if len(path) >= 2 {
+		m.renderer.RenderConnectorPath(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, render.ColorSelected)
+	}
+	marker := 'o'
+	if model.ASCIIOnly() {
+		marker = 'o'
+	}
+	// Endpoint markers: grabbable to re-attach.
+	for _, ref := range []struct {
+		shapeID string
+		point   int
+	}{
+		{conn.FromShape, conn.FromPoint},
+		{conn.ToShape, conn.ToPoint},
+	} {
+		if s := shifted.GetShape(ref.shapeID); s != nil {
+			x, y := s.ConnectionPointWorldPos(ref.point)
+			buf.Set(x, y, render.Cell{Rune: marker, FGColor: render.ColorSelected})
+		}
+	}
+	// Waypoint markers: drag to re-route.
+	for _, wp := range conn.Waypoints {
+		buf.Set(wp.X, wp.Y, render.Cell{Rune: '+', FGColor: render.ColorSelected})
+	}
+	// Endpoint drag preview: show the connection point it would snap to.
+	if x, y, ok := m.sel.ConnectorDragPreview(); ok {
+		buf.Set(x-m.cv.ViewportX, y-m.cv.ViewportY, render.Cell{Rune: '*', FGColor: render.ColorSelected})
+	}
 }
 
 // paintTextCursor inverts the cell under the editing caret so the user can see
@@ -848,6 +1030,13 @@ func (m *appModel) statusBar(cw int) string {
 	if s := m.text.Shape(m.doc); s != nil {
 		extra += fmt.Sprintf(" | text %dx%d align:%s", s.Width, s.Height, s.TextAlign)
 		hint = "type to edit, enter newline, esc done, ctrl+l align, ctrl+c quit"
+	}
+	if conn := m.sel.GetConnector(m.doc); conn != nil {
+		hint = "connector: drag end to re-attach, drag line to re-route, del deletes"
+		if m.sel.IsConnectorDragging() {
+			hint = "release on a connection point to re-attach"
+		}
+		extra += fmt.Sprintf(" | conn %d waypoints", len(conn.Waypoints))
 	}
 	mode := "ext"
 	if model.ASCIIOnly() {

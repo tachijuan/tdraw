@@ -138,11 +138,15 @@ func (t *TextTool) HandleKey(key string, doc *model.Document) Tool {
 }
 
 // Begin starts editing the shape with the given ID, placing the caret at its
-// end. It reports whether the shape was found.
+// end. It reports whether the shape was found. Any shape can be edited: a
+// shape with no content starts with a single empty line.
 func (t *TextTool) Begin(doc *model.Document, shapeID string) bool {
 	s := doc.GetShape(shapeID)
 	if s == nil {
 		return false
+	}
+	if len(s.Content) == 0 {
+		s.Content = []string{""}
 	}
 	if t.state.Editing && t.state.ShapeID == shapeID {
 		return true

@@ -175,6 +175,71 @@ func Route(from, to Pt, obstacles []Rect, style RouteStyle) []Pt {
 	return RouteDirs(from, to, fd, td, obstacles, style)
 }
 
+// RouteVia builds a path from -> waypoints... -> to, avoiding obstacles.
+//
+// The first segment leaves `from` along fromDir and the last one arrives at
+// `to` along toDir; segments between waypoints use geometry-inferred
+// directions. Consecutive segments are joined without duplicating the corner
+// cell they share. An empty waypoint list is equivalent to RouteDirs.
+func RouteVia(from Pt, waypoints []Pt, to Pt, fromDir, toDir Dir, obstacles []Rect, style RouteStyle) []Pt {
+	if len(waypoints) == 0 {
+		return RouteDirs(from, to, fromDir, toDir, obstacles, style)
+	}
+	out := make([]Pt, 0, len(waypoints)+2)
+	out = append(out, from)
+
+	// First segment: anchored at the real exit direction of `from`.
+	seg := RouteDirs(from, waypoints[0], fromDir, inferArrival(from, waypoints[0]), obstacles, style)
+	out = append(out, seg[1:]...)
+
+	// Middle segments: directions inferred from geometry.
+	for i := 1; i < len(waypoints); i++ {
+		seg = Route(waypoints[i-1], waypoints[i], obstacles, style)
+		out = append(out, seg[1:]...)
+	}
+
+	// Final segment: anchored at the arrival direction of `to`.
+	seg = RouteDirs(waypoints[len(waypoints)-1], to, inferDeparture(waypoints[len(waypoints)-1], to), toDir, obstacles, style)
+	out = append(out, seg[1:]...)
+
+	return dedupe(out)
+}
+
+// inferArrival guesses the direction a route is travelling in when it reaches
+// p from q, for waypoint segments where no explicit direction is known.
+func inferArrival(q, p Pt) Dir {
+	dx, dy := p.X-q.X, p.Y-q.Y
+	switch {
+	case abs(dx) >= abs(dy):
+		if dx >= 0 {
+			return DirLeft
+		}
+		return DirRight
+	default:
+		if dy >= 0 {
+			return DirUp
+		}
+		return DirDown
+	}
+}
+
+// inferDeparture guesses the direction a route leaves q towards p.
+func inferDeparture(q, p Pt) Dir {
+	dx, dy := p.X-q.X, p.Y-q.Y
+	switch {
+	case abs(dx) >= abs(dy):
+		if dx >= 0 {
+			return DirRight
+		}
+		return DirLeft
+	default:
+		if dy >= 0 {
+			return DirDown
+		}
+		return DirUp
+	}
+}
+
 // RouteDirs is Route with explicit exit directions for the two endpoints.
 //
 // fromDir is the direction the connector leaves `from` in and toDir is the
