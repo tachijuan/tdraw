@@ -106,6 +106,10 @@ func (t *SelectTool) HandleKey(key string, doc *model.Document) Tool {
 		t.BringToFront(doc)
 	case "[":
 		t.SendToBack(doc)
+	case "b":
+		t.cycleBorderSelected(doc)
+	case "h":
+		t.toggleShadowSelected(doc)
 	case "left":
 		t.nudgeSelected(doc, -1, 0)
 	case "right":
@@ -741,6 +745,38 @@ func (t *SelectTool) BringToFront(doc *model.Document) { t.reindexZ(doc, true) }
 
 // SendToBack moves every selected shape below all others.
 func (t *SelectTool) SendToBack(doc *model.Document) { t.reindexZ(doc, false) }
+
+// cycleBorderSelected advances the border style of every selected shape one
+// step through the border-style cycle. With no selection it does nothing.
+func (t *SelectTool) cycleBorderSelected(doc *model.Document) {
+	if doc == nil || len(t.selectedIDs) == 0 {
+		return
+	}
+	for _, id := range t.selectedIDs {
+		s := doc.GetShape(id)
+		if s == nil {
+			continue
+		}
+		s.BorderStyle = nextBorderStyle(s.BorderStyle)
+	}
+	doc.Dirty = true
+}
+
+// toggleShadowSelected flips the shadow flag of every selected shape. With no
+// selection it does nothing.
+func (t *SelectTool) toggleShadowSelected(doc *model.Document) {
+	if doc == nil || len(t.selectedIDs) == 0 {
+		return
+	}
+	for _, id := range t.selectedIDs {
+		s := doc.GetShape(id)
+		if s == nil {
+			continue
+		}
+		s.Shadow = !s.Shadow
+	}
+	doc.Dirty = true
+}
 
 func (t *SelectTool) toggleFocusMode(doc *model.Document) {
 	t.focusMode = !t.focusMode

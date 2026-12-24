@@ -29,6 +29,20 @@ func TestNextAlignCycles(t *testing.T) {
 	}
 }
 
+// TestNewShapeDefaultsToCenteredAlign verifies the default text alignment of a
+// new shape: centered, so typed text lands in the middle of the object.
+func TestNewShapeDefaultsToCenteredAlign(t *testing.T) {
+	for _, st := range []ShapeType{ShapeRect, ShapeText, ShapeDiamond} {
+		s := NewShape(st, 0, 0, 5, 3)
+		if s.TextAlign != AlignCenter {
+			t.Errorf("NewShape(%v).TextAlign = %v, want %v", st, s.TextAlign, AlignCenter)
+		}
+	}
+	if got := NewTextBox(0, 0, nil).TextAlign; got != AlignCenter {
+		t.Errorf("NewTextBox().TextAlign = %v, want %v", got, AlignCenter)
+	}
+}
+
 func TestNewTextBoxMinimumSize(t *testing.T) {
 	s := NewTextBox(3, 4, nil)
 	if s.Type != ShapeText {

@@ -60,28 +60,38 @@ func (d *Document) AddShape(s *Shape) {
 	d.Dirty = true
 }
 
-// RemoveShape removes a shape and all connectors referencing it.
+// RemoveShape removes a shape, all connectors referencing it, and its
+// membership in any group.
 func (d *Document) RemoveShape(id string) {
-	for i, s := range d.Shapes {
-		if s.ID == id {
-			d.Shapes = append(d.Shapes[:i], d.Shapes[i+1:]...)
-			break
+	// Rebuild filtered slices instead of splicing inside a range loop: the
+	// range index keeps advancing over a shrinking slice, which runs off the
+	// end when more than one element matches.
+	shapes := make([]Shape, 0, len(d.Shapes))
+	for _, s := range d.Shapes {
+		if s.ID != id {
+			shapes = append(shapes, s)
 		}
 	}
+	d.Shapes = shapes
+
 	// Remove connectors referencing this shape
-	for i, c := range d.Connectors {
-		if c.FromShape == id || c.ToShape == id {
-			d.Connectors = append(d.Connectors[:i], d.Connectors[i+1:]...)
+	conns := make([]Connector, 0, len(d.Connectors))
+	for _, c := range d.Connectors {
+		if c.FromShape != id && c.ToShape != id {
+			conns = append(conns, c)
 		}
 	}
+	d.Connectors = conns
+
 	// Remove from groups
 	for gid, members := range d.Groups {
-		for i, mid := range members {
-			if mid == id {
-				d.Groups[gid] = append(members[:i], members[i+1:]...)
-				break
+		kept := make([]string, 0, len(members))
+		for _, mid := range members {
+			if mid != id {
+				kept = append(kept, mid)
 			}
 		}
+		d.Groups[gid] = kept
 	}
 	d.Dirty = true
 }
@@ -104,12 +114,13 @@ func (d *Document) AddConnector(c *Connector) {
 
 // RemoveConnector removes a connector by ID.
 func (d *Document) RemoveConnector(id string) {
-	for i, c := range d.Connectors {
-		if c.ID == id {
-			d.Connectors = append(d.Connectors[:i], d.Connectors[i+1:]...)
-			break
+	conns := make([]Connector, 0, len(d.Connectors))
+	for _, c := range d.Connectors {
+		if c.ID != id {
+			conns = append(conns, c)
 		}
 	}
+	d.Connectors = conns
 	d.Dirty = true
 }
 
@@ -126,8 +137,10 @@ func (d *Document) GetConnector(id string) *Connector {
 // GroupShapes groups the given shape IDs under a new group.
 func (d *Document) GroupShapes(ids []string) string {
 	gid := uuid.New().String()
-	sort.Strings(ids)
-	d.Groups[gid] = ids
+	members := make([]string, len(ids))
+	copy(members, ids)
+	sort.Strings(members)
+	d.Groups[gid] = members
 	for _, sid := range ids {
 		if s := d.GetShape(sid); s != nil {
 			s.GroupID = gid

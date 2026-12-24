@@ -73,8 +73,10 @@ func TestAppTextToolCreatesAndEditsBox(t *testing.T) {
 		t.Errorf("size = %dx%d, want at least 7x4", s.Width, s.Height)
 	}
 
-	// The text must reach the screen.
-	view := m.View()
+	// The text must reach the screen. The edited shape is highlighted while
+	// editing, so every cell carries a colour escape: match against the
+	// plain-text view.
+	view := stripANSI(m.View())
 	if !strings.Contains(view, "hello") || !strings.Contains(view, "there") {
 		t.Errorf("rendered view is missing the text:\n%s", view)
 	}
@@ -131,17 +133,18 @@ func TestAppTextToolAlignmentCycle(t *testing.T) {
 	m = sendKey(t, m, "t")
 	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 5, 3)
 
-	if got := m.text.CycleAlignment(m.doc); got != model.AlignCenter {
-		t.Fatalf("first cycle = %v, want center", got)
+	// New text boxes default to centered, so the first cycle moves to right.
+	if got := m.text.CycleAlignment(m.doc); got != model.AlignRight {
+		t.Fatalf("first cycle = %v, want right", got)
 	}
-	if view := m.View(); !strings.Contains(view, "align:center") {
+	if view := m.View(); !strings.Contains(view, "align:right") {
 		t.Errorf("status bar does not report the alignment:\n%s", view)
 	}
 
 	// ctrl+l cycles the alignment through the app's key handler.
 	m = sendKeyMsg(t, m, tea.KeyMsg{Type: tea.KeyCtrlL})
-	if got := m.text.Shape(m.doc).TextAlign; got != model.AlignRight {
-		t.Errorf("align after ctrl+l = %v, want right", got)
+	if got := m.text.Shape(m.doc).TextAlign; got != model.AlignLeft {
+		t.Errorf("align after ctrl+l = %v, want left", got)
 	}
 }
 

@@ -130,6 +130,7 @@ func TestRenderShapeContentKeepsBackground(t *testing.T) {
 
 func TestRenderShapeContentLeftAligned(t *testing.T) {
 	s := model.NewShape(model.ShapeRect, 0, 0, 6, 3)
+	s.TextAlign = model.AlignLeft // new shapes default to centered
 	s.SetContent([]string{"AB"})
 
 	got := renderToString(t, 6, 3, s, false)
@@ -137,6 +138,83 @@ func TestRenderShapeContentLeftAligned(t *testing.T) {
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
+}
+
+// TestRenderShapeContentDefaultCentered verifies new shapes centre their text
+// horizontally by default (NewShape sets AlignCenter).
+func TestRenderShapeContentDefaultCentered(t *testing.T) {
+	s := model.NewShape(model.ShapeRect, 0, 0, 6, 3)
+	s.SetContent([]string{"AB"})
+
+	got := renderToString(t, 6, 3, s, false)
+	want := "┌────┐\n│ AB │\n└────┘\n"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestRenderShapeContentVerticalCentering verifies the content block is centred
+// vertically within the shape interior.
+func TestRenderShapeContentVerticalCentering(t *testing.T) {
+	t.Run("single line in tall box", func(t *testing.T) {
+		s := model.NewShape(model.ShapeRect, 0, 0, 10, 5)
+		s.TextAlign = model.AlignLeft
+		s.SetContent([]string{"text"})
+
+		// Interior is 8x3; the one line sits on interior row (3-1)/2 = 1.
+		got := renderToString(t, 10, 5, s, false)
+		want := "┌────────┐\n" +
+			"│        │\n" +
+			"│text    │\n" +
+			"│        │\n" +
+			"└────────┘\n"
+		if got != want {
+			t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("two lines center as a block", func(t *testing.T) {
+		s := model.NewShape(model.ShapeRect, 0, 0, 10, 6)
+		s.TextAlign = model.AlignCenter
+		s.SetContent([]string{"ab", "cd"})
+
+		// Interior is 8x4; the two-line block starts at row (4-2)/2 = 1.
+		got := renderToString(t, 10, 6, s, false)
+		want := "┌────────┐\n" +
+			"│        │\n" +
+			"│   ab   │\n" +
+			"│   cd   │\n" +
+			"│        │\n" +
+			"└────────┘\n"
+		if got != want {
+			t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("offset recomputed as lines are added", func(t *testing.T) {
+		s := model.NewShape(model.ShapeRect, 0, 0, 8, 7)
+		s.TextAlign = model.AlignLeft
+		// Interior is 6x5: one line at row 2, two lines at row 1.
+		s.SetContent([]string{"one"})
+		buf := NewCellBuffer(8, 7)
+		NewRenderer().RenderShape(buf, s, false)
+		if c, _ := buf.Get(1, 3); c.Rune != 'o' {
+			t.Errorf("one line: expected text at row 3, got %q", string(c.Rune))
+		}
+		if c, _ := buf.Get(1, 2); !c.Blank() {
+			t.Errorf("one line: row 2 should be empty, got %q", string(c.Rune))
+		}
+
+		s.SetContent([]string{"one", "two"})
+		buf = NewCellBuffer(8, 7)
+		NewRenderer().RenderShape(buf, s, false)
+		if c, _ := buf.Get(1, 2); c.Rune != 'o' {
+			t.Errorf("two lines: expected text at row 2, got %q", string(c.Rune))
+		}
+		if c, _ := buf.Get(1, 3); c.Rune != 't' {
+			t.Errorf("two lines: expected second line at row 3, got %q", string(c.Rune))
+		}
+	})
 }
 
 func TestRenderShapeContentAlignment(t *testing.T) {

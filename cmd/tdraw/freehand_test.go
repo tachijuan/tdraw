@@ -90,10 +90,10 @@ func TestAppPencilCharacterCycling(t *testing.T) {
 	m = sendKey(t, m, "p")
 
 	before, _, _ := m.pencil.Style()
-	m = sendKey(t, m, "]")
+	m = sendKey(t, m, ".")
 	after, _, _ := m.pencil.Style()
 	if before == after {
-		t.Error("']' should change the drawing character")
+		t.Error("'.' should change the drawing character")
 	}
 
 	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 4, 3)

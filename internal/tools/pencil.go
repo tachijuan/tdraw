@@ -4,7 +4,7 @@ import (
 	"github.com/juan/tdraw/internal/model"
 )
 
-// pencilChars is the cycle used by the "[" and "]" keys to pick the character a
+// pencilChars is the cycle used by the "," and "." keys to pick the character a
 // stroke is drawn with.
 var pencilChars = []rune{'█', '▓', '▒', '░', '#', '*', '=', '~', '.'}
 
@@ -57,15 +57,15 @@ func (t *PencilTool) IsDrawing() bool { return t.drawing }
 func (t *PencilTool) CellsDrawn() int { return t.cellsDrawn }
 
 // HandleKey processes a key press. "escape" cancels the stroke in progress and
-// "[" / "]" step through the drawable characters.
+// "," / "." step through the drawable characters.
 func (t *PencilTool) HandleKey(key string, doc *model.Document) Tool {
 	t.doc = doc
 	switch key {
 	case "escape", "esc":
 		t.drawing = false
-	case "[":
+	case ",":
 		t.SetStyle(nextPencilChar(t.drawChar(), -1), t.fg, t.bg)
-	case "]":
+	case ".":
 		t.SetStyle(nextPencilChar(t.drawChar(), 1), t.fg, t.bg)
 	}
 	return nil

@@ -153,13 +153,13 @@ func TestPencilToolCycleCharacter(t *testing.T) {
 	_, pt := newPencilCanvas(t, 40, 20)
 
 	start := pt.drawChar()
-	pt.HandleKey("]", pt.doc)
+	pt.HandleKey(".", pt.doc)
 	if pt.drawChar() == start {
-		t.Error("']' should change the draw character")
+		t.Error("'.' should change the draw character")
 	}
 	char := pt.drawChar()
 	for i := 0; i < len(pencilChars); i++ {
-		pt.HandleKey("[", pt.doc)
+		pt.HandleKey(",", pt.doc)
 	}
 	if pt.drawChar() != char {
 		t.Errorf("cycling through the character list did not return to %q, got %q", char, pt.drawChar())

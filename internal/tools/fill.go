@@ -62,15 +62,14 @@ func (t *FillTool) SetLimit(n int) {
 	t.limit = n
 }
 
-// HandleKey processes a key press. The fill tool has no keys of its own; the
-// character and colors are shared with the pencil and can be changed with "["
-// and "]" there.
+// HandleKey processes a key press. The fill tool's character and colors are
+// shared with the pencil: "," and "." step through the drawable characters.
 func (t *FillTool) HandleKey(key string, doc *model.Document) Tool {
 	t.doc = doc
 	switch key {
-	case "[":
+	case ",":
 		t.SetStyle(nextPencilChar(t.drawChar(), -1), t.fg, t.bg)
-	case "]":
+	case ".":
 		t.SetStyle(nextPencilChar(t.drawChar(), 1), t.fg, t.bg)
 	}
 	return nil

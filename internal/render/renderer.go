@@ -234,6 +234,9 @@ func (r *Renderer) renderBorder(buf *CellBuffer, shape *model.Shape, fg string) 
 
 // renderContent draws the shape's text lines inside the shape, honouring the
 // shape's text alignment and clipping to its interior (see internal/textrender).
+// The content block is centred vertically within the interior; the offset is
+// recomputed on every call, so the text re-centres as lines are added or
+// removed while typing.
 func (r *Renderer) renderContent(buf *CellBuffer, shape *model.Shape, fg string) {
 	if len(shape.Content) == 0 {
 		return
@@ -242,8 +245,10 @@ func (r *Renderer) renderContent(buf *CellBuffer, shape *model.Shape, fg string)
 	if iw <= 0 || ih <= 0 {
 		return
 	}
-	for i, line := range textrender.InteriorLines(shape) {
-		if i >= ih {
+	lines := textrender.InteriorLines(shape)
+	top := ContentTopOffset(shape, len(lines))
+	for i, line := range lines {
+		if top+i >= ih {
 			break
 		}
 		for j, rn := range []rune(line) {
@@ -251,9 +256,29 @@ func (r *Renderer) renderContent(buf *CellBuffer, shape *model.Shape, fg string)
 			if x >= ix+iw {
 				break
 			}
-			buf.Set(x, iy+i, Cell{Rune: rn, FGColor: fg, BGColor: shape.BGColor})
+			buf.Set(x, iy+top+i, Cell{Rune: rn, FGColor: fg, BGColor: shape.BGColor})
 		}
 	}
+}
+
+// ContentTopOffset returns how many interior rows the content block is pushed
+// down so it sits centred vertically: (interiorHeight - lineCount) / 2, never
+// negative (overflowing content starts at the top and is clipped below).
+func ContentTopOffset(shape *model.Shape, lineCount int) int {
+	_, _, _, ih := interiorOf(shape)
+	top := (ih - lineCount) / 2
+	if top < 0 {
+		top = 0
+	}
+	return top
+}
+
+// ContentTop returns the world Y of the first row the shape's content block
+// occupies, applying the same vertical centring as renderContent. Callers that
+// draw something positioned against the text (the editing caret, for example)
+// use it so they stay aligned with the rendered content.
+func ContentTop(shape *model.Shape) int {
+	return shape.InnerY() + ContentTopOffset(shape, len(shape.Content))
 }
 
 // interiorOf returns the interior rectangle of a shape using the model's own

@@ -309,3 +309,73 @@ func stripANSI(s string) string {
 	}
 	return sb.String()
 }
+
+// TestAppEscReturnsToSelectTool verifies Esc leaves any tool mode: the active
+// tool sees the key first (so an in-progress drag cancels) and the select tool
+// takes over. The select tool's own Esc still clears the selection.
+func TestAppEscReturnsToSelectTool(t *testing.T) {
+	m := newApp(t)
+
+	// Rectangle tool: Esc switches to select.
+	m = sendKey(t, m, "r")
+	m = sendKey(t, m, "esc")
+	if m.tm.Active().Key() != "v" {
+		t.Fatalf("active tool after esc = %q, want the select tool", m.tm.Active().Key())
+	}
+	m = sendKey(t, m, "r")
+	m = sendKey(t, m, "escape")
+	if m.tm.Active().Key() != "v" {
+		t.Fatalf("active tool after escape = %q, want the select tool", m.tm.Active().Key())
+	}
+
+	// Pencil mid-stroke: Esc cancels the stroke and returns to select.
+	m = sendKey(t, m, "p")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 5, 3)
+	if !m.pencil.IsDrawing() {
+		t.Fatal("press should start a stroke")
+	}
+	m = sendKey(t, m, "esc")
+	if m.tm.Active().Key() != "v" {
+		t.Fatalf("active tool after esc = %q, want the select tool", m.tm.Active().Key())
+	}
+	if m.pencil.IsDrawing() {
+		t.Error("esc should cancel the stroke in progress")
+	}
+	before := m.cv.CellCount()
+	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, 9, 6)
+	if m.cv.CellCount() != before {
+		t.Error("a cancelled stroke should not draw")
+	}
+
+	// The select tool's own Esc still clears the selection.
+	m = sendKey(t, m, "r")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 2, 2)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 6, 6)
+	if m.tm.Active().Key() != "v" {
+		t.Fatalf("active tool after drawing = %q, want the select tool", m.tm.Active().Key())
+	}
+	if len(m.sel.SelectedIDs()) == 0 {
+		t.Fatal("drawing should leave the new shape selected")
+	}
+	m = sendKey(t, m, "escape")
+	if len(m.sel.SelectedIDs()) != 0 {
+		t.Errorf("select-tool Esc should clear the selection, got %v", m.sel.SelectedIDs())
+	}
+	if m.tm.Active().Key() != "v" {
+		t.Errorf("select-tool Esc should keep the select tool active")
+	}
+}
+
+// TestAppStatusBarDropsGenericToolHint verifies the status bar no longer
+// repeats the tool keys already shown in the tool bar, while contextual hints
+// (like the connector tool's) still appear.
+func TestAppStatusBarDropsGenericToolHint(t *testing.T) {
+	m := newApp(t)
+	if got := m.View(); strings.Contains(got, "r rect") {
+		t.Errorf("status bar should not repeat the tool keys:\n%s", got)
+	}
+	m = sendKey(t, m, "c")
+	if got := m.View(); !strings.Contains(got, "drag between dots") {
+		t.Errorf("the connector tool should still show its contextual hint:\n%s", got)
+	}
+}

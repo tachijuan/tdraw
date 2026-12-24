@@ -342,16 +342,17 @@ func TestTextToolCycleAlignment(t *testing.T) {
 	tt := NewTextTool()
 	tt.HandleMouse(MouseEvent{Type: MousePress, X: 0, Y: 0, Button: 0}, doc)
 
-	if got := tt.CycleAlignment(doc); got != model.AlignCenter {
-		t.Errorf("first cycle = %v, want center", got)
-	}
+	// A fresh text box defaults to centered, so the cycle starts from there.
 	if got := tt.CycleAlignment(doc); got != model.AlignRight {
-		t.Errorf("second cycle = %v, want right", got)
+		t.Errorf("first cycle = %v, want right", got)
 	}
 	if got := tt.CycleAlignment(doc); got != model.AlignLeft {
-		t.Errorf("third cycle = %v, want left (wrap around)", got)
+		t.Errorf("second cycle = %v, want left", got)
 	}
-	if got := tt.Shape(doc).TextAlign; got != model.AlignLeft {
+	if got := tt.CycleAlignment(doc); got != model.AlignCenter {
+		t.Errorf("third cycle = %v, want center (wrap around)", got)
+	}
+	if got := tt.Shape(doc).TextAlign; got != model.AlignCenter {
 		t.Errorf("shape align = %v", got)
 	}
 }

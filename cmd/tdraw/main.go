@@ -98,6 +98,9 @@ type appModel struct {
 
 	// txBefore is the document snapshot opening the current editing gesture.
 	txBefore *model.Document
+	// txCellsBefore is the freehand canvas cell snapshot opening the same
+	// gesture; freehand strokes live on the canvas, not the document.
+	txCellsBefore map[canvas.Point]canvas.CellData
 
 	err      string
 	quitting bool
@@ -214,6 +217,18 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		switch key {
 		case "q", "esc", "escape", "?":
 			m.help.Toggle()
+			m.err = ""
+			return m, nil
+		}
+	}
+
+	// Esc leaves any tool mode: the active tool first sees the key (so an
+	// in-progress drag cancels), then the select tool takes over. The select
+	// tool's own Esc handling (clearing the selection) is untouched.
+	if key == "esc" || key == "escape" {
+		if active := m.tm.Active(); active != nil && active.Key() != m.sel.Key() {
+			active.HandleKey(key, m.doc)
+			m.tm.SetActive(m.sel.Key(), m.doc)
 			m.err = ""
 			return m, nil
 		}
@@ -429,6 +444,9 @@ func (m *appModel) confirmOpenPrompt() {
 	}
 	m.doc = doc
 	m.cv = canvas.NewCanvas(doc, 200, 100)
+	// Old undo snapshots hold pointers to the replaced document and canvas;
+	// undoing them would restore state into stale objects, so drop the stacks.
+	m.history.Clear()
 	m.confirmQuit = false
 	m.promptKind = ""
 	m.promptBuf = ""
@@ -917,8 +935,13 @@ func runeDisplayWidth(r rune) int {
 	return 1
 }
 
-// selectedID returns the ID of the selected shape, or "".
+// selectedID returns the ID of the selected shape, or "". While a text edit is
+// in progress the edited shape is reported too, so it is drawn with the
+// selection highlight: that is a visible cue that the object is being edited.
 func (m *appModel) selectedID() string {
+	if s := m.text.Shape(m.doc); s != nil {
+		return s.ID
+	}
 	if s := m.sel.Selected(m.doc); s != nil {
 		return s.ID
 	}
@@ -1108,8 +1131,10 @@ func (m *appModel) paintTextCursor(buf *render.CellBuffer) {
 	if cur.Line < 0 || cur.Line >= len(s.Content) {
 		return
 	}
+	// The content is centred vertically in the interior (renderContent), so the
+	// caret row must apply the same top offset to sit on the rendered text.
 	x := s.InnerX() + cur.Col - m.cv.ViewportX
-	y := s.InnerY() + cur.Line - m.cv.ViewportY
+	y := render.ContentTop(s) + cur.Line - m.cv.ViewportY
 	cell, ok := buf.Get(x, y)
 	if !ok {
 		return
@@ -1201,7 +1226,7 @@ func (m *appModel) statusBar(cw int) string {
 	switch t := m.tm.Active().(type) {
 	case *tools.PencilTool:
 		char, _, _ := t.Style()
-		extra += fmt.Sprintf(" | draw %q [/] to change char", char)
+		extra += fmt.Sprintf(" | draw %q [,.] to change char", char)
 	case *tools.EraserTool:
 		extra += fmt.Sprintf(" | erased %d cells", t.CellsErased())
 	case *tools.FillTool:
@@ -1215,7 +1240,9 @@ func (m *appModel) statusBar(cw int) string {
 		}
 	}
 
-	hint := "r rect, v select, c connect, p pencil, e erase, f fill, q quit"
+	// The tool bar already lists every tool and its key, so the status bar
+	// only carries contextual hints; without one it stays empty.
+	hint := ""
 	if t, ok := m.tm.Active().(*tools.ConnectorTool); ok {
 		hint = "drag between dots, d style, s router, a arrows, esc cancel, q quit"
 		if t.IsDrawing() {
@@ -1241,8 +1268,12 @@ func (m *appModel) statusBar(cw int) string {
 	if m.doc.Dirty {
 		dirty = "*"
 	}
-	line := fmt.Sprintf(" %s%s | %s | %d,%d | shapes:%d%s | %s ",
-		tool, dirty, mode, m.mouseX, m.mouseY, len(m.doc.Shapes), extra, hint)
+	hintPart := ""
+	if hint != "" {
+		hintPart = " | " + hint
+	}
+	line := fmt.Sprintf(" %s%s | %s | %d,%d | shapes:%d%s%s ",
+		tool, dirty, mode, m.mouseX, m.mouseY, len(m.doc.Shapes), extra, hintPart)
 	if m.err != "" {
 		line = m.err
 	}

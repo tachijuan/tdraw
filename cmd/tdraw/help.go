@@ -119,8 +119,8 @@ func (h *HelpOverlay) Render() string {
 	})
 
 	right := helpColumn("Tool keys", []entry{
-		{"[ ]", "pencil char"},
-		{"b / h", "border/shadow"},
+		{", .", "draw char"},
+		{"b / h sel", "border/shadow"},
 		{"ctrl+l", "align text"},
 		{"d", "conn. style"},
 		{"s", "conn. router"},

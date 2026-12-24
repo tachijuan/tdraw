@@ -276,9 +276,9 @@ func TestFillToolNoopWhenAlreadyMatching(t *testing.T) {
 func TestFillToolCycleCharacter(t *testing.T) {
 	_, ft := newFillCanvas(t, 20, 10)
 	start := ft.drawChar()
-	ft.HandleKey("]", ft.doc)
+	ft.HandleKey(".", ft.doc)
 	if ft.drawChar() == start {
-		t.Error("']' should change the fill character")
+		t.Error("'.' should change the fill character")
 	}
 	if ft.CursorShape() != ft.drawChar() {
 		t.Error("the cursor should follow the fill character")

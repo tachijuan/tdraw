@@ -321,3 +321,37 @@ func TestSelectToolWithToolManager(t *testing.T) {
 		t.Fatalf("tool switch failed")
 	}
 }
+
+func TestSelectToolBorderShadowKeys(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	s := addRect(doc, 2, 2, 5, 4)
+	st.SetSelected(s.ID)
+	doc.Dirty = false
+
+	// "b" cycles the border style of the selected shape.
+	st.HandleKey("b", doc)
+	if got := doc.GetShape(s.ID).BorderStyle; got == model.BorderSingle {
+		t.Errorf("border style = %v after 'b', want it cycled away from the default", got)
+	}
+	if !doc.Dirty {
+		t.Error("'b' should mark the document dirty")
+	}
+
+	// "h" toggles the shadow on and back off.
+	st.HandleKey("h", doc)
+	if !doc.GetShape(s.ID).Shadow {
+		t.Error("'h' should turn the shadow on")
+	}
+	st.HandleKey("h", doc)
+	if doc.GetShape(s.ID).Shadow {
+		t.Error("'h' should turn the shadow back off")
+	}
+
+	// With no selection the keys are no-ops and must not panic.
+	other := NewSelectTool()
+	other.Activate(doc)
+	other.HandleKey("b", doc)
+	other.HandleKey("h", doc)
+}

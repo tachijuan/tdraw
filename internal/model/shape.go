@@ -45,6 +45,9 @@ func NewShape(st ShapeType, x, y, w, h int) *Shape {
 		Height:      h,
 		BorderStyle: BorderSingle,
 		FillChar:    ' ',
+		// New shapes default to centered text; the enum order stays as-is for
+		// JSON stability, the default is set explicitly here.
+		TextAlign: AlignCenter,
 	}
 }
 
