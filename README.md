@@ -105,12 +105,17 @@ go test ./...
 
 ### Files & Editing
 - `Ctrl+S` / `Ctrl+O` / `Ctrl+E` — save / open / export (modal prompts)
+- `Ctrl+Shift+S` — save as (prompts for a name even when the document
+  already has one)
 - `Ctrl+Z` / `Ctrl+Y` — undo / redo
 - `Ctrl+L` — cycle text alignment; `Esc` — exit any mode to select
 
 ### Freehand Tools
-- `,` / `.` — cycle the drawing character
-- Click a shape with fill to paint its interior
+- `,` / `.` — step the drawing character toward the denser / lighter end of the
+  cycle `█ ▓ ▒ ░ # * = ~ .` (it wraps at both ends); the status bar names the
+  selected character and its place in the cycle
+- Click a shape with fill to paint its interior; click empty canvas to flood the
+  area around the pointer, which stops at shape outlines
 
 ### Navigation & View
 - Arrow keys / `PgUp` / `PgDn` — scroll; **Home** — reset viewport

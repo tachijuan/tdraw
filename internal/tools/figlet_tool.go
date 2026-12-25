@@ -3,6 +3,7 @@ package tools
 import (
 	"github.com/juan/tdraw/internal/figlet"
 	"github.com/juan/tdraw/internal/model"
+	"github.com/mattn/go-runewidth"
 )
 
 // FigletTool generates FIGlet banner text and inserts it as a text shape.
@@ -71,30 +72,40 @@ func (t *FigletTool) Generate(text string) string {
 
 // GenerateAt renders text and inserts it as a text shape at the specified position.
 func (t *FigletTool) GenerateAt(text string, x, y int, doc *model.Document) *model.Shape {
-	banner := t.Generate(text)
-	lines := splitLines(banner)
+	shape := t.bannerShape(text, x, y)
+	doc.AddShape(shape)
+	return shape
+}
+
+// bannerShape builds the text shape that carries a FIGlet banner at (x, y).
+//
+// The shape is sized to the banner's widest row measured in display cells, and
+// its text is left-aligned: a banner is a block of art whose rows must keep the
+// same column pitch, so centring it would push each row right by a different
+// amount (the rows are not all the same width once the blank trailing columns
+// are trimmed) and shear the whole banner.
+func (t *FigletTool) bannerShape(text string, x, y int) *model.Shape {
+	lines := splitLines(t.Generate(text))
 
 	shape := model.NewShape(model.ShapeText, x, y, 0, 0)
 	shape.Content = lines
 	shape.BorderStyle = model.BorderNone
+	shape.TextAlign = model.AlignLeft
 	shape.FGColor = "205" // Pink color for FIGlet
 	// Remember the source text so the banner can be re-edited by double-click
 	// in select mode.
 	shape.Source = text
 
-	// Auto-size the shape to fit the content
-	if len(lines) > 0 {
-		maxWidth := 0
-		for _, line := range lines {
-			if len(line) > maxWidth {
-				maxWidth = len(line)
-			}
+	// Auto-size the shape to fit the content. A banner that is nothing but
+	// spaces still gets a real extent so it stays selectable.
+	shape.Width = 1
+	shape.Height = len(lines)
+	for _, line := range lines {
+		if w := runewidth.StringWidth(line); w > shape.Width {
+			shape.Width = w
 		}
-		shape.Width = maxWidth
-		shape.Height = len(lines)
 	}
 
-	doc.AddShape(shape)
 	return shape
 }
 
@@ -127,28 +138,7 @@ func (t *FigletTool) FontName() string {
 
 // generateAt creates a FIGlet banner at the specified position.
 func (t *FigletTool) generateAt(doc *model.Document, x, y int) Tool {
-	// Generate a sample banner
-	banner := t.Generate("FIG")
-	lines := splitLines(banner)
-
-	shape := model.NewShape(model.ShapeText, x, y, 0, 0)
-	shape.Content = lines
-	shape.BorderStyle = model.BorderNone
-	shape.FGColor = "205"
-
-	// Auto-size the shape
-	if len(lines) > 0 {
-		maxWidth := 0
-		for _, line := range lines {
-			if len(line) > maxWidth {
-				maxWidth = len(line)
-			}
-		}
-		shape.Width = maxWidth
-		shape.Height = len(lines)
-	}
-
-	doc.AddShape(shape)
+	doc.AddShape(t.bannerShape("FIG", x, y))
 	return t
 }
 

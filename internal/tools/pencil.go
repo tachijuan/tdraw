@@ -4,15 +4,16 @@ import (
 	"github.com/juan/tdraw/internal/model"
 )
 
-// pencilChars is the cycle used by the "," and "." keys to pick the character a
-// stroke is drawn with.
-var pencilChars = []rune{'█', '▓', '▒', '░', '#', '*', '=', '~', '.'}
-
 // PencilTool draws freehand strokes into the canvas's freehand cell layer.
 //
 // Pressing the left button starts a stroke, dragging extends it and releasing
 // ends it. Every intermediate mouse position is connected to the previous one
 // with a line, so a fast drag still produces a continuous stroke.
+//
+// The character a stroke uses is picked with the "," / "." cycle (see
+// DrawChars), which runs from the densest texture to the lightest; the pencil
+// starts on the densest. CursorShape reports it so the cursor previews the next
+// stroke.
 type PencilTool struct {
 	freehandBase
 	doc     *model.Document
@@ -22,7 +23,8 @@ type PencilTool struct {
 	cellsDrawn   int
 }
 
-// NewPencilTool creates a pencil tool drawing block characters.
+// NewPencilTool creates a pencil tool drawing the densest character of the
+// cycle, which is where the "," / "." cycle starts.
 func NewPencilTool() *PencilTool {
 	t := &PencilTool{}
 	t.SetStyle(DefaultFreehandChar, "", "")
@@ -35,8 +37,9 @@ func (t *PencilTool) Name() string { return "Pencil" }
 // Key returns the single-key shortcut for this tool.
 func (t *PencilTool) Key() string { return "p" }
 
-// CursorShape returns the cursor character for this tool.
-func (t *PencilTool) CursorShape() rune { return '#' }
+// CursorShape returns the cursor character for this tool: the character the
+// next stroke will be drawn with, so the cursor previews the selection.
+func (t *PencilTool) CursorShape() rune { return t.drawChar() }
 
 // Activate makes the tool active.
 func (t *PencilTool) Activate(doc *model.Document) {
@@ -56,17 +59,21 @@ func (t *PencilTool) IsDrawing() bool { return t.drawing }
 // CellsDrawn returns the total number of cells the tool has drawn.
 func (t *PencilTool) CellsDrawn() int { return t.cellsDrawn }
 
-// HandleKey processes a key press. "escape" cancels the stroke in progress and
-// "," / "." step through the drawable characters.
+// HandleKey processes a key press. "escape" cancels the stroke in progress;
+// "," steps toward the denser end of DrawChars and "." toward the lighter one,
+// and each press records the new character as a status message so the choice is
+// visible.
 func (t *PencilTool) HandleKey(key string, doc *model.Document) Tool {
 	t.doc = doc
 	switch key {
 	case "escape", "esc":
 		t.drawing = false
 	case ",":
-		t.SetStyle(nextPencilChar(t.drawChar(), -1), t.fg, t.bg)
+		t.CycleChar(-1)
+		t.announceChar("draw")
 	case ".":
-		t.SetStyle(nextPencilChar(t.drawChar(), 1), t.fg, t.bg)
+		t.CycleChar(1)
+		t.announceChar("draw")
 	}
 	return nil
 }
@@ -141,18 +148,4 @@ func (t *PencilTool) writeCell(x, y int) {
 	if t.cv != nil && t.cv.Doc != nil {
 		t.cv.Doc.Dirty = true
 	}
-}
-
-// nextPencilChar returns the character dir steps away from cur in pencilChars.
-func nextPencilChar(cur rune, dir int) rune {
-	for i, r := range pencilChars {
-		if r == cur {
-			n := (i + dir) % len(pencilChars)
-			if n < 0 {
-				n += len(pencilChars)
-			}
-			return pencilChars[n]
-		}
-	}
-	return pencilChars[0]
 }

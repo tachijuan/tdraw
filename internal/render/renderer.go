@@ -144,10 +144,7 @@ func (r *Renderer) renderFill(buf *CellBuffer, shape *model.Shape) {
 	if fill == 0 || fill == BlankRune {
 		fill = BlankRune
 	}
-	clipped := shape.Type == model.ShapeDiamond ||
-		shape.Type == model.ShapeCircle ||
-		shape.Type == model.ShapeEllipse ||
-		shape.Type == model.ShapeParallelogram
+	clipped := isClippedOutline(shape.Type)
 	if clipped {
 		// Slanted outlines shift the interior per row — a parallelogram spans
 		// w+h-1 columns — so the fill walks a padded box and keeps only cells
@@ -182,17 +179,34 @@ func (r *Renderer) renderFill(buf *CellBuffer, shape *model.Shape) {
 	}
 }
 
+// isClippedOutline reports whether a shape's outline leaves the corners of its
+// bounding box empty, so its fill has to follow the drawn geometry instead of
+// painting the whole box.
+func isClippedOutline(t model.ShapeType) bool {
+	switch t {
+	case model.ShapeDiamond, model.ShapeCircle, model.ShapeEllipse,
+		model.ShapeParallelogram, model.ShapeCylinder,
+		model.ShapeHexagon, model.ShapeTrapezoid:
+		return true
+	}
+	return false
+}
+
 // renderBorder draws the border characters of the shape.
 func (r *Renderer) renderBorder(buf *CellBuffer, shape *model.Shape, fg string) {
 	if shape.BorderStyle == model.BorderNone {
 		return
 	}
 
-	// Handle advanced shapes (diamond, circle, ellipse, parallelogram)
+	// Advanced shapes have their own outline; one that is too small to show its
+	// geometry falls through to the rectangular border below.
 	switch shape.Type {
-	case model.ShapeDiamond, model.ShapeCircle, model.ShapeEllipse, model.ShapeParallelogram:
-		r.renderAdvancedShape(buf, shape, fg)
-		return
+	case model.ShapeDiamond, model.ShapeCircle, model.ShapeEllipse,
+		model.ShapeParallelogram, model.ShapeSubroutine, model.ShapeCylinder,
+		model.ShapeHexagon, model.ShapeTrapezoid:
+		if r.renderAdvancedShape(buf, shape, fg) {
+			return
+		}
 	}
 
 	// Default: rectangular border
@@ -246,7 +260,7 @@ func (r *Renderer) renderContent(buf *CellBuffer, shape *model.Shape, fg string)
 	if iw <= 0 || ih <= 0 {
 		return
 	}
-	lines := textrender.InteriorLines(shape)
+	lines := interiorLines(shape)
 	top := ContentTopOffset(shape, len(lines))
 	for i, line := range lines {
 		if top+i >= ih {
@@ -292,7 +306,7 @@ func ContentCell(shape *model.Shape, line, col int) (x, y int, ok bool) {
 	if shape == nil {
 		return 0, 0, false
 	}
-	lines := textrender.InteriorLines(shape)
+	lines := interiorLines(shape)
 	if line < 0 || line >= len(lines) {
 		return 0, 0, false
 	}
@@ -326,7 +340,7 @@ func ContentCell(shape *model.Shape, line, col int) (x, y int, ok bool) {
 // renderContent draws, so a caret positioned with it lands on the text rather
 // than on the alignment padding.
 func contentLeftOffset(shape *model.Shape, line string) int {
-	iw := shape.InnerWidth()
+	iw := shape.InnerWidth() - 2*shape.ContentInset()
 	if iw <= 0 {
 		return 0
 	}
@@ -344,10 +358,27 @@ func contentLeftOffset(shape *model.Shape, line string) int {
 	}
 }
 
+// interiorLines returns the shape's content lines padded and truncated to the
+// shape's text area, which shapes with slanted edges narrow further than their
+// border.
+func interiorLines(shape *model.Shape) []string {
+	return textrender.InteriorLinesInset(shape, shape.ContentInset())
+}
+
 // interiorOf returns the interior rectangle of a shape using the model's own
 // border-thickness rules, so fills and text stay aligned with the border.
+// Shapes whose outline slants inwards (hexagon, trapezoid) give up ContentInset
+// columns on each side, so text stays inside the drawn outline.
 func interiorOf(shape *model.Shape) (x, y, w, h int) {
-	return shape.InnerX(), shape.InnerY(), shape.InnerWidth(), shape.InnerHeight()
+	x, y, w, h = shape.InnerX(), shape.InnerY(), shape.InnerWidth(), shape.InnerHeight()
+	if inset := shape.ContentInset(); inset > 0 {
+		x += inset
+		w -= 2 * inset
+		if w < 0 {
+			w = 0
+		}
+	}
+	return x, y, w, h
 }
 
 // drawOrder returns shape indices sorted by ZIndex, stable for equal values.

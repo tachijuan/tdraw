@@ -90,6 +90,10 @@ func (h *HelpOverlay) Render() string {
 			{"w", "diamond"},
 			{"o", "circle"},
 			{"l", "parallelogram"},
+			{"u", "subroutine"},
+			{"k", "cylinder"},
+			{"x", "hexagon"},
+			{"z", "trapezoid"},
 			{"p", "pencil"},
 			{"e", "eraser"},
 			{"f", "fill"},
@@ -112,14 +116,16 @@ func (h *HelpOverlay) Render() string {
 		{"[ / ]", "back/front"},
 	}) + helpColumn("Files", []entry{
 		{"ctrl+s", "save"},
+		{"ctrl+sh+s", "save as"},
 		{"ctrl+o", "open"},
 		{"ctrl+e", "export"},
+		{"i", "import mermaid"},
 		{"ctrl+z/y", "undo/redo"},
 		{"q", "quit"},
 	})
 
 	right := helpColumn("Tool keys", []entry{
-		{", .", "draw char"},
+		{", .", "char dense/light"},
 		{"b / h sel", "border/shadow"},
 		{"ctrl+l", "align text"},
 		{"d", "conn. style"},
@@ -147,5 +153,8 @@ func (h *HelpOverlay) Render() string {
 		title += strings.Repeat(" ", pad)
 	}
 
-	return helpStyle.Render(title + "\n\n" + body)
+	// The title sits directly above the columns: the dialog is one row taller
+	// than it used to be, and dropping the blank row keeps all of it on screen
+	// over a 24-row terminal.
+	return helpStyle.Render(title + "\n" + body)
 }

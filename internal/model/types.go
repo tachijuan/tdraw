@@ -3,6 +3,8 @@ package model
 // ShapeType identifies the kind of shape object.
 type ShapeType int
 
+// The values are persisted as JSON numbers, so new types are appended rather
+// than inserted: existing .tdraw files keep meaning the same shape.
 const (
 	ShapeRect ShapeType = iota
 	ShapeText
@@ -11,6 +13,13 @@ const (
 	ShapeEllipse
 	ShapeParallelogram
 	ShapeFreehand
+	// The mermaid shapes below model the node kinds of Mermaid flowcharts:
+	// A[[text]] (subroutine), A[(text)] (database), A{{text}} (preparation) and
+	// A[/text\] (trapezoid).
+	ShapeSubroutine
+	ShapeCylinder
+	ShapeHexagon
+	ShapeTrapezoid
 )
 
 func (t ShapeType) String() string {
@@ -29,6 +38,14 @@ func (t ShapeType) String() string {
 		return "parallelogram"
 	case ShapeFreehand:
 		return "freehand"
+	case ShapeSubroutine:
+		return "subroutine"
+	case ShapeCylinder:
+		return "cylinder"
+	case ShapeHexagon:
+		return "hexagon"
+	case ShapeTrapezoid:
+		return "trapezoid"
 	default:
 		return "unknown"
 	}

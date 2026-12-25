@@ -355,3 +355,69 @@ func TestSelectToolBorderShadowKeys(t *testing.T) {
 	other.HandleKey("b", doc)
 	other.HandleKey("h", doc)
 }
+
+func TestSelectionBoundsCoversAllSelected(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	a := addRect(doc, 2, 3, 4, 4)  // (2,3)-(5,6)
+	b := addRect(doc, 10, 1, 3, 2) // (10,1)-(12,2)
+	st.SetSelected(a.ID)
+	st.toggleSelected(b.ID)
+
+	x0, y0, x1, y1, ok := st.SelectionBounds(doc)
+	if !ok {
+		t.Fatal("SelectionBounds reported no selection")
+	}
+	if x0 != 2 || y0 != 1 || x1 != 12 || y1 != 6 {
+		t.Errorf("bounds = (%d,%d)-(%d,%d), want (2,1)-(12,6)", x0, y0, x1, y1)
+	}
+
+	// A single selection still reports its own bounds.
+	st.SetSelected(b.ID)
+	x0, y0, x1, y1, ok = st.SelectionBounds(doc)
+	if !ok || x0 != 10 || y0 != 1 || x1 != 12 || y1 != 2 {
+		t.Errorf("single bounds = (%d,%d)-(%d,%d) ok=%v, want (10,1)-(12,2)", x0, y0, x1, y1, ok)
+	}
+
+	// Clearing the selection drops the bounds.
+	st.SetSelected("")
+	if _, _, _, _, ok := st.SelectionBounds(doc); ok {
+		t.Error("SelectionBounds should report false after the selection is cleared")
+	}
+}
+
+func TestSelectionBoundsSkipsHiddenAndMissing(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	a := addRect(doc, 2, 2, 4, 4)
+	b := addRect(doc, 20, 20, 4, 4)
+	b.Hidden = true
+	st.SetSelected(a.ID)
+	st.toggleSelected(b.ID)
+	// An ID that no longer exists in the document must not break the bounds.
+	st.selectedIDs = append(st.selectedIDs, "gone")
+
+	x0, y0, x1, y1, ok := st.SelectionBounds(doc)
+	if !ok {
+		t.Fatal("SelectionBounds reported no selection")
+	}
+	if x0 != 2 || y0 != 2 || x1 != 5 || y1 != 5 {
+		t.Errorf("bounds = (%d,%d)-(%d,%d), want (2,2)-(5,5) (hidden shape excluded)", x0, y0, x1, y1)
+	}
+}
+
+func TestSelectionBoundsNoDoc(t *testing.T) {
+	st := NewSelectTool()
+	doc := model.NewDocument()
+	st.Activate(doc)
+	a := addRect(doc, 1, 1, 2, 2)
+	st.SetSelected(a.ID)
+	// Without a document (and before any event set t.doc) there are no bounds.
+	fresh := NewSelectTool()
+	fresh.SetSelected(a.ID)
+	if _, _, _, _, ok := fresh.SelectionBounds(nil); ok {
+		t.Error("SelectionBounds(nil) with no stored doc should report false")
+	}
+}

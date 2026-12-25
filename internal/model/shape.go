@@ -78,8 +78,9 @@ func (s *Shape) ContainsPoint(px, py int) bool {
 
 // InteriorContains reports whether (px, py) lies inside the shape's visible
 // outline. For rectangular shapes it is the bounding box; for diamonds,
-// circles/ellipses and parallelograms it follows the drawn geometry, so fills
-// and hit tests do not leak into the corners of the bounding box.
+// circles/ellipses, parallelograms and the mermaid shapes it follows the drawn
+// geometry, so fills and hit tests do not leak into the corners of the bounding
+// box.
 func (s *Shape) InteriorContains(px, py int) bool {
 	switch s.Type {
 	case ShapeDiamond:
@@ -88,9 +89,160 @@ func (s *Shape) InteriorContains(px, py int) bool {
 		return ellipseContains(s, px, py)
 	case ShapeParallelogram:
 		return parallelogramContains(s, px, py)
+	case ShapeCylinder, ShapeHexagon, ShapeTrapezoid:
+		// Straight-sided shapes whose top and/or bottom row is narrower than
+		// the rest: the outline follows RowLeftInset row by row.
+		if rowInsetContains(s, px, py) {
+			return true
+		}
+		// Allow connection points on the right and bottom edges.
+		return s.isOnEdgeForConnection(px, py)
+	case ShapeSubroutine:
+		// The double bars are decoration inside a box, so the whole bounding
+		// box is interior.
+		return s.ContainsPoint(px, py) || s.isOnEdgeForConnection(px, py)
 	default:
-		return s.ContainsPoint(px, py)
+		return s.ContainsPoint(px, py) || s.isOnEdgeForConnection(px, py)
 	}
+}
+
+// isOnEdgeForConnection returns true if (px, py) is exactly at a connection
+// point position on the right or bottom edge of the bounding box. This allows
+// connection points to pass InteriorContains without accepting points that are
+// completely outside the bounding box.
+func (s *Shape) isOnEdgeForConnection(px, py int) bool {
+	// Check the four default connection points.
+	_, _, w, h := s.Bounds()
+	mid := h / 2
+	inset := s.RowLeftInset(mid)
+
+	// Right connection point at (w - inset, mid)
+	if px == s.X+w-inset && py == s.Y+mid {
+		return true
+	}
+	// Bottom connection point at (w/2, h)
+	if px == s.X+w/2 && py == s.Y+h {
+		return true
+	}
+	return false
+}
+
+// RowLeftInset returns how many columns the shape's left edge is inset from the
+// left of its bounding box on the given row, where row 0 is the shape's top
+// row. It is 0 for every shape with straight vertical sides.
+//
+// The renderer and InteriorContains both derive their geometry from this, so a
+// fill, a hit test and a connection point always agree with the outline that is
+// drawn. Shapes are left-right symmetric, so the right edge is inset by the same
+// amount: RowRightInset is the mirror of this.
+func (s *Shape) RowLeftInset(row int) int {
+	if s.Width < 3 || row < 0 {
+		return 0
+	}
+	switch s.Type {
+	case ShapeSubroutine:
+		// The vertical bars are one cell inside the bounding box.
+		return 1
+	case ShapeCylinder:
+		// Only the rounded caps narrow the shape; the sides are straight.
+		if s.Height >= 2 && (row == 0 || row == s.Height-1) {
+			return 1
+		}
+		return 0
+	case ShapeHexagon:
+		return rowSlant(s.Width, s.Height, row, true)
+	case ShapeTrapezoid:
+		return rowSlant(s.Width, s.Height, row, false)
+	}
+	return 0
+}
+
+// RowRightInset returns the right edge's inset, mirroring RowLeftInset.
+func (s *Shape) RowRightInset(row int) int { return s.RowLeftInset(row) }
+
+// ContentInset returns how many columns each side of a shape's text area gives
+// up so text cannot overlap an outline that slants inwards. It is 0 for every
+// shape with straight sides.
+func (s *Shape) ContentInset() int {
+	switch s.Type {
+	case ShapeHexagon, ShapeTrapezoid:
+	default:
+		return 0
+	}
+	// The narrowest row the text can be drawn on is the first interior one, so
+	// that row's inset keeps every line inside the outline.
+	inset := s.RowLeftInset(1)
+	if inset <= 0 {
+		return 0
+	}
+	// Leave at least one interior column for the text itself.
+	if max := (s.InnerWidth() - 1) / 2; inset > max {
+		inset = max
+	}
+	if inset < 0 {
+		inset = 0
+	}
+	return inset
+}
+
+// slantInset is the horizontal offset of the narrow edge of a shape whose sides
+// slant: a quarter of its width, at least one cell, and never more than the
+// shape's height or width can show.
+func slantInset(w, h int) int {
+	inset := w / 4
+	if inset < 1 {
+		inset = 1
+	}
+	if inset > w-2 {
+		inset = w - 2
+	}
+	if h > 0 && inset > h-1 {
+		inset = h - 1
+	}
+	if inset < 0 {
+		inset = 0
+	}
+	return inset
+}
+
+// rowSlant returns the left-edge inset of row in a shape whose sides slant
+// between a narrow edge and a wide one. symmetric selects a hexagon (narrow at
+// both the top and the bottom row, widest in the middle); otherwise the result
+// is a trapezoid (narrow at the top, widest at the bottom).
+//
+// The inset is truncated rather than rounded, so the wide end of the slant lands
+// exactly on the bounding box instead of stopping a cell short of it.
+func rowSlant(w, h, row int, symmetric bool) int {
+	inset := slantInset(w, h)
+	if h <= 1 || inset == 0 {
+		return 0
+	}
+	if symmetric {
+		// Hexagon: narrow at top and bottom, widest in the middle.
+		// Row 0 and row h-1 have max inset, row h/2 has 0 inset.
+		d := 2*row - (h - 1)
+		if d < 0 {
+			d = -d
+		}
+		return inset * d / (h - 1)
+	}
+	// Trapezoid: narrow at top (row 0), wide at bottom (row h-1).
+	// Row 0 has max inset, row h-1 has 0 inset.
+	return inset * (h - 1 - row) / (h - 1)
+}
+
+// rowInsetContains matches the renderers that draw a box whose rows are inset
+// by RowLeftInset: the interior is that row's span, not the bounding box.
+func rowInsetContains(s *Shape, px, py int) bool {
+	x0, y0, w, h := s.Bounds()
+	if px < x0 || px >= x0+w {
+		return false
+	}
+	if py < y0 || py >= y0+h {
+		return false
+	}
+	inset := s.RowLeftInset(py - y0)
+	return px >= x0+inset && px < x0+w-inset
 }
 
 // diamondContains matches renderDiamondOutline's row geometry: the half-width
@@ -216,11 +368,23 @@ func (s *Shape) ConnectionPointWorldPos(idx int) (int, int) {
 // EnsureDefaultConnections adds the 4 default connection points if none exist.
 func (s *Shape) EnsureDefaultConnections() {
 	if len(s.Connections) == 0 {
-		s.Connections = []ConnectionPoint{
-			{Side: SideTop, OffsetX: s.Width / 2, OffsetY: 0},
-			{Side: SideRight, OffsetX: s.Width, OffsetY: s.Height / 2},
-			{Side: SideBottom, OffsetX: s.Width / 2, OffsetY: s.Height},
-			{Side: SideLeft, OffsetX: 0, OffsetY: s.Height / 2},
-		}
+		s.Connections = s.DefaultConnectionPoints()
+	}
+}
+
+// DefaultConnectionPoints returns the four default connection points, one per
+// side, at the middle of the shape's drawn edge. Shapes whose sides slant or
+// curve (hexagon, trapezoid, cylinder) get their left and right points on the
+// outline rather than on the bounding box, so a connector attaches to the shape
+// it appears to touch.
+func (s *Shape) DefaultConnectionPoints() []ConnectionPoint {
+	_, _, w, h := s.Bounds()
+	mid := h / 2
+	inset := s.RowLeftInset(mid)
+	return []ConnectionPoint{
+		{Side: SideTop, OffsetX: w / 2, OffsetY: 0},
+		{Side: SideRight, OffsetX: w - inset, OffsetY: mid},
+		{Side: SideBottom, OffsetX: w / 2, OffsetY: h},
+		{Side: SideLeft, OffsetX: inset, OffsetY: mid},
 	}
 }

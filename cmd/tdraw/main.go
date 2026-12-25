@@ -23,6 +23,20 @@ import (
 // them to count as a double-click.
 const doubleClickWindow = 400 * time.Millisecond
 
+// marchingAntsInterval is how often the animated multi-selection bounding box
+// advances its dash pattern.
+const marchingAntsInterval = 150 * time.Millisecond
+
+// antsTickMsg is the internal timer message that drives the marching-ants
+// animation around a multi-selection.
+type antsTickMsg struct{}
+
+// antsTickCmd returns the tea.Cmd that delivers the next animation tick after
+// marchingAntsInterval.
+func antsTickCmd() tea.Cmd {
+	return tea.Tick(marchingAntsInterval, func(time.Time) tea.Msg { return antsTickMsg{} })
+}
+
 var (
 	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
 	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
@@ -102,6 +116,16 @@ type appModel struct {
 	promptKind string
 	promptBuf  string
 
+	// importingMermaid is true while the Import Mermaid dialog is open.
+	// mermaidLines holds the multi-line mermaid source being edited.
+	importingMermaid bool
+	mermaidLines     []string
+
+	// antsOffset advances the marching-ants dash pattern each frame.
+	// antsPending is true when the animation timer should be running.
+	antsOffset  int
+	antsPending bool
+
 	// txBefore is the document snapshot opening the current editing gesture.
 	txBefore *model.Document
 	// txCellsBefore is the freehand canvas cell snapshot opening the same
@@ -166,6 +190,15 @@ func (m *appModel) Init() tea.Cmd { return nil }
 
 func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case antsTickMsg:
+		// Advance the marching-ants animation while a multi-selection is active.
+		if m.antsPending && len(m.sel.SelectedIDs()) > 1 {
+			m.antsOffset++
+			return m, antsTickCmd()
+		}
+		// Selection cleared or reduced to one shape: stop the timer.
+		m.antsPending = false
+		return m, nil
 	case tea.KeyMsg:
 		return m.handleKey(msg.String())
 	case tea.WindowSizeMsg:
@@ -342,6 +375,18 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 			m.err = ""
 		}
 		return m, nil
+	case "ctrl+shift+s", "ctrl+shift+S":
+		// Save As: always prompts, pre-filled with the current filename so the
+		// user can edit it. Confirming adopts the new name (the document keeps
+		// its contents and simply gains a second home on disk).
+		m.promptKind = "save"
+		if m.doc.Filename != "" {
+			m.promptBuf = m.doc.Filename
+		} else {
+			m.promptBuf = "drawing"
+		}
+		m.err = ""
+		return m, nil
 	case "ctrl+o":
 		// Opening always prompts, pre-filled with the current filename.
 		m.promptKind = "open"
@@ -393,6 +438,13 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 	m.err = ""
 	if active := m.tm.Active(); active != nil {
 		active.HandleKey(key, m.doc)
+		// A key can have a visible effect that is not obvious on screen: "," and
+		// "." pick the character the pencil and fill tools draw with. The tool
+		// records that as its message and it is surfaced here, exactly as a
+		// mouse press surfaces a tool complaint.
+		if e := m.activeToolError(); e != "" {
+			m.err = e
+		}
 	}
 	m.commitTransaction()
 	return m, nil
@@ -673,6 +725,13 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// Arm the marching-ants animation when a multi-selection appears.
+	if len(m.sel.SelectedIDs()) > 1 && !m.antsPending {
+		m.antsPending = true
+		m.antsOffset = 0
+		return m, antsTickCmd()
+	}
+
 	if evt.Type != tools.MouseRelease {
 		return m, nil
 	}
@@ -715,7 +774,9 @@ func (m *appModel) handOffToSelect(s *model.Shape) {
 	m.sel.SetSelected(s.ID)
 }
 
-// activeToolError returns the error message of the active tool, if any.
+// activeToolError returns the message of the active tool, if any. It is not
+// always an error: the freehand tools also record the character they will draw
+// next, which the status line shows so picking one is visible.
 func (m *appModel) activeToolError() string {
 	active := m.tm.Active()
 	switch t := active.(type) {
@@ -773,6 +834,7 @@ func (m *appModel) View() string {
 	shifted := viewportShifted(m.doc, m.cv.ViewportX, m.cv.ViewportY)
 	m.renderer.RenderDocument(buf, shifted, m.selectedID())
 	m.paintSelectionHandles(buf, shifted)
+	m.paintMultiSelectionBox(buf, shifted)
 	// Grabbable connection points are marked under the connectors, so a line
 	// and its arrowhead are never hidden by a point marker.
 	m.paintConnectionPointHints(buf, shifted)
@@ -998,6 +1060,47 @@ func (m *appModel) paintSelectionHandles(buf *render.CellBuffer, shifted *model.
 		hx, hy := s.X+s.Width-1, s.Y+s.Height-1
 		buf.Set(hx, hy, render.Cell{Rune: handle, FGColor: render.ColorSelectionHandle})
 	}
+}
+
+// paintMultiSelectionBox draws an animated dashed bounding box around all
+// selected shapes when more than one is selected. The dashes "march" around
+// the box using the antsOffset counter, which advances each animation tick.
+func (m *appModel) paintMultiSelectionBox(buf *render.CellBuffer, shifted *model.Document) {
+	ids := m.sel.SelectedIDs()
+	if len(ids) <= 1 {
+		return
+	}
+	// Compute the union bounds of all selected shapes.
+	var minX, minY, maxX, maxY int
+	first := true
+	for _, id := range ids {
+		s := shifted.GetShape(id)
+		if s == nil || s.Hidden {
+			continue
+		}
+		if first {
+			minX, minY = s.X, s.Y
+			maxX, maxY = s.X+s.Width-1, s.Y+s.Height-1
+			first = false
+		} else {
+			if s.X < minX {
+				minX = s.X
+			}
+			if s.Y < minY {
+				minY = s.Y
+			}
+			if s.X+s.Width-1 > maxX {
+				maxX = s.X + s.Width - 1
+			}
+			if s.Y+s.Height-1 > maxY {
+				maxY = s.Y + s.Height - 1
+			}
+		}
+	}
+	if first {
+		return
+	}
+	m.renderer.RenderMarchingBox(buf, minX, minY, maxX, maxY, m.antsOffset)
 }
 
 // paintFigletPreview draws a live preview of the banner being composed: a
@@ -1312,12 +1415,12 @@ func (m *appModel) statusBar(cw int) string {
 	switch t := m.tm.Active().(type) {
 	case *tools.PencilTool:
 		char, _, _ := t.Style()
-		extra += fmt.Sprintf(" | draw %q [,.] to change char", char)
+		extra += " | " + tools.DrawCharStatus("draw", char)
 	case *tools.EraserTool:
 		extra += fmt.Sprintf(" | erased %d cells", t.CellsErased())
 	case *tools.FillTool:
 		char, _, _ := t.Style()
-		extra += fmt.Sprintf(" | fill %q", char)
+		extra += " | " + tools.DrawCharStatus("fill", char)
 	case *tools.ConnectorTool:
 		if t.IsDrawing() {
 			extra += " | connecting..."

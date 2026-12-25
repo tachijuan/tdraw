@@ -220,3 +220,72 @@ func TestPromptModalShowsPrompt(t *testing.T) {
 		t.Error("the prompt is still drawn as status-bar text")
 	}
 }
+
+// TestSaveAsPromptsEvenWithAFilename verifies Ctrl+Shift+S always opens the
+// save prompt — pre-filled with the current filename when the document has
+// one — and that confirming adopts the typed name.
+func TestSaveAsPromptsEvenWithAFilename(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(origDir)
+
+	// A document that already has a filename: ctrl+s would save straight to
+	// it, so the prompt must come only from save-as.
+	m := newAppWithFile(t, filepath.Join(tmpDir, "original.tdraw"))
+	m = drawRectWithMouse(t, m)
+	m.doc.Dirty = true
+	m.doc.Filename = filepath.Join(tmpDir, "original.tdraw")
+
+	m = sendKey(t, m, "ctrl+shift+s")
+	if m.promptKind != "save" {
+		t.Fatalf("promptKind = %q, want save", m.promptKind)
+	}
+	if m.promptBuf != filepath.Join(tmpDir, "original.tdraw") {
+		t.Errorf("promptBuf = %q, want the current filename pre-filled", m.promptBuf)
+	}
+
+	// Confirming with the pre-filled name saves back to the same file.
+	m = sendSpecial(t, m, tea.KeyEnter)
+	if m.promptKind != "" {
+		t.Errorf("prompt still open: %q", m.promptKind)
+	}
+	if m.doc.Dirty {
+		t.Error("document still dirty after save-as")
+	}
+
+	// Save-as under a different name adopts the new one.
+	m.doc.Dirty = true
+	m = sendKey(t, m, "ctrl+shift+s")
+	m = clearPromptBuf(t, m)
+	m = typeRunes(t, m, "copy")
+	m = sendSpecial(t, m, tea.KeyEnter)
+
+	if m.promptKind != "" {
+		t.Errorf("prompt still open after second save-as: %q", m.promptKind)
+	}
+	if !strings.Contains(m.doc.Filename, "copy.tdraw") {
+		t.Errorf("doc.Filename = %q, want the new copy.tdraw name", m.doc.Filename)
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "copy.tdraw")); err != nil {
+		t.Errorf("copy.tdraw was not written: %v", err)
+	}
+	if m.doc.Dirty {
+		t.Error("document still dirty after save-as to a new name")
+	}
+}
+
+// TestSaveAsOnUntitledDocPrompts verifies save-as on a document without a
+// filename pre-fills the default name, exactly like the plain save prompt.
+func TestSaveAsOnUntitledDocPrompts(t *testing.T) {
+	m := newApp(t)
+	m = sendKey(t, m, "ctrl+shift+s")
+	if m.promptKind != "save" {
+		t.Fatalf("promptKind = %q, want save", m.promptKind)
+	}
+	if m.promptBuf != "drawing" {
+		t.Errorf("promptBuf = %q, want drawing", m.promptBuf)
+	}
+}

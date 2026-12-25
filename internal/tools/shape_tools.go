@@ -5,8 +5,8 @@ import (
 )
 
 // shapeToolBase implements the shared click-drag-create behaviour of the
-// Diamond, Circle and Parallelogram tools: press to anchor, drag to size,
-// release to create. A live Preview tracks the drag.
+// Diamond, Circle, Parallelogram and mermaid shape tools: press to anchor, drag
+// to size, release to create. A live Preview tracks the drag.
 type shapeToolBase struct {
 	shapeType model.ShapeType
 	name      string
@@ -149,6 +149,82 @@ func NewParallelogramTool() *ParallelogramTool {
 		name:      "Parallelogram",
 		key:       "l",
 		cursor:    '/',
+		border:    model.BorderSingle,
+	}
+	return t
+}
+
+// SubroutineTool creates subroutine shapes (a box with double bars, Mermaid's
+// [[text]] node) by click-dragging on the canvas.
+type SubroutineTool struct {
+	shapeToolBase
+}
+
+// NewSubroutineTool creates a new subroutine tool.
+func NewSubroutineTool() *SubroutineTool {
+	t := &SubroutineTool{}
+	t.shapeToolBase = shapeToolBase{
+		shapeType: model.ShapeSubroutine,
+		name:      "Subroutine",
+		key:       "u",
+		cursor:    ']',
+		border:    model.BorderSingle,
+	}
+	return t
+}
+
+// CylinderTool creates cylinder shapes (the database of Mermaid's [(text)]
+// node) by click-dragging on the canvas.
+type CylinderTool struct {
+	shapeToolBase
+}
+
+// NewCylinderTool creates a new cylinder tool.
+func NewCylinderTool() *CylinderTool {
+	t := &CylinderTool{}
+	t.shapeToolBase = shapeToolBase{
+		shapeType: model.ShapeCylinder,
+		name:      "Cylinder",
+		key:       "k",
+		cursor:    'D',
+		border:    model.BorderSingle,
+	}
+	return t
+}
+
+// HexagonTool creates hexagon shapes (Mermaid's {{text}} preparation node) by
+// click-dragging on the canvas.
+type HexagonTool struct {
+	shapeToolBase
+}
+
+// NewHexagonTool creates a new hexagon tool.
+func NewHexagonTool() *HexagonTool {
+	t := &HexagonTool{}
+	t.shapeToolBase = shapeToolBase{
+		shapeType: model.ShapeHexagon,
+		name:      "Hexagon",
+		key:       "x",
+		cursor:    '}',
+		border:    model.BorderSingle,
+	}
+	return t
+}
+
+// TrapezoidTool creates trapezoid shapes (Mermaid's /text\ node) by
+// click-dragging on the canvas.
+type TrapezoidTool struct {
+	shapeToolBase
+}
+
+// NewTrapezoidTool creates a new trapezoid tool.
+func NewTrapezoidTool() *TrapezoidTool {
+	t := &TrapezoidTool{}
+	t.shapeToolBase = shapeToolBase{
+		shapeType: model.ShapeTrapezoid,
+		name:      "Trapezoid",
+		key:       "z",
+		cursor:    '\\',
 		border:    model.BorderSingle,
 	}
 	return t

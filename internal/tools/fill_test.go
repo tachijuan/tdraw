@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/juan/tdraw/internal/canvas"
+	"github.com/juan/tdraw/internal/model"
 )
 
 // newFillCanvas returns a canvas and an activated fill tool bound to it.
@@ -282,5 +283,156 @@ func TestFillToolCycleCharacter(t *testing.T) {
 	}
 	if ft.CursorShape() != ft.drawChar() {
 		t.Error("the cursor should follow the fill character")
+	}
+}
+
+// TestFillToolCycleOrderChecksTheDocumentedOrder verifies the fill tool starts
+// on the lightest entry of the cycle and walks it in both directions.
+func TestFillToolCycleOrderChecksTheDocumentedOrder(t *testing.T) {
+	_, ft := newFillCanvas(t, 20, 10)
+
+	if got := ft.drawChar(); got != DrawChars[len(DrawChars)-1] {
+		t.Fatalf("the fill tool starts on %q, want the lightest entry %q",
+			got, DrawChars[len(DrawChars)-1])
+	}
+	// Walking off the light end wraps to the dense one, then "," steps back.
+	ft.HandleKey(".", ft.doc)
+	if got := ft.drawChar(); got != DrawChars[0] {
+		t.Errorf("'.' past the lightest entry gave %q, want %q", got, DrawChars[0])
+	}
+	ft.HandleKey(",", ft.doc)
+	if got := ft.drawChar(); got != DrawChars[len(DrawChars)-1] {
+		t.Errorf("',' back gave %q, want %q", got, DrawChars[len(DrawChars)-1])
+	}
+	ft.HandleKey(",", ft.doc)
+	if got := ft.drawChar(); got != DrawChars[len(DrawChars)-2] {
+		t.Errorf("',' gave %q, want %q", got, DrawChars[len(DrawChars)-2])
+	}
+}
+
+// TestFillToolCycleReportsTheNewCharacter checks the press is visible: the tool
+// publishes the character the next click will paint.
+func TestFillToolCycleReportsTheNewCharacter(t *testing.T) {
+	_, ft := newFillCanvas(t, 20, 10)
+
+	ft.HandleKey(".", ft.doc)
+	msg := ft.LastError()
+	if msg == "" {
+		t.Fatal("picking a fill character should record a status message")
+	}
+	if !strings.Contains(msg, string(ft.drawChar())) {
+		t.Errorf("the message %q does not name the selected character %q", msg, ft.drawChar())
+	}
+	if !strings.Contains(msg, "[,.]") {
+		t.Errorf("the message %q does not repeat the keys that change it", msg)
+	}
+}
+
+// TestFillToolCycleKeepsColors verifies cycling only ever changes the glyph.
+func TestFillToolCycleKeepsColors(t *testing.T) {
+	_, ft := newFillCanvas(t, 20, 10)
+	ft.SetStyle('.', "205", "16")
+
+	ft.HandleKey(",", ft.doc)
+	char, fg, bg := ft.Style()
+	if char == '.' {
+		t.Error("',' should have changed the fill character")
+	}
+	if fg != "205" || bg != "16" {
+		t.Errorf("cycling changed the colors to %q/%q, want 205/16", fg, bg)
+	}
+}
+
+// TestFillToolPaintsWithTheCycledCharacter ties the selection to the click: the
+// character picked with "," / "." is the one a click on empty canvas paints.
+func TestFillToolPaintsWithTheCycledCharacter(t *testing.T) {
+	cv, ft := newFillCanvas(t, 10, 5)
+
+	// The default is the lightest entry; one press of "," moves to the next one.
+	ft.HandleKey(",", ft.doc)
+	want := ft.drawChar()
+
+	ft.HandleMouse(press(0, 0), cv.Doc)
+	if n := cv.CellCount(); n != 50 {
+		t.Fatalf("the fill wrote %d cells, want the whole 10x5 canvas", n)
+	}
+	for y := 0; y < 5; y++ {
+		for x := 0; x < 10; x++ {
+			cd, ok := cv.GetCell(x, y)
+			if !ok || cd.Rune != want {
+				t.Fatalf("cell (%d,%d) = %+v ok=%v, want the selected %q", x, y, cd, ok, want)
+			}
+		}
+	}
+}
+
+// TestFillToolClickOnShapeVsCanvas checks the split between the two targets
+// follows the shape's visible outline: the empty corners of a diamond belong to
+// the canvas, not to the shape.
+func TestFillToolClickOnShapeVsCanvas(t *testing.T) {
+	cv, ft := newFillCanvas(t, 30, 20)
+	d := model.NewShape(model.ShapeDiamond, 10, 5, 11, 7)
+	cv.Doc.AddShape(d)
+	shape := &cv.Doc.Shapes[len(cv.Doc.Shapes)-1]
+
+	// The bounding-box corner (10,5) is empty canvas next to the drawn outline,
+	// even though HitTest would call it part of the shape.
+	if HitTest(cv.Doc, 10, 5) == nil {
+		t.Fatal("the test depends on the bounding-box corner being inside HitTest")
+	}
+	ft.HandleMouse(press(10, 5), cv.Doc)
+	if shape.FillChar != ' ' {
+		t.Errorf("clicking the diamond's empty corner painted the shape (FillChar = %q)", shape.FillChar)
+	}
+	if cv.CellCount() == 0 {
+		t.Error("clicking the diamond's empty corner should flood the canvas")
+	}
+
+	// A click on the drawn outline (the middle row) fills the shape instead and
+	// leaves the canvas alone.
+	cv2, ft2 := newFillCanvas(t, 30, 20)
+	d2 := model.NewShape(model.ShapeDiamond, 10, 5, 11, 7)
+	cv2.Doc.AddShape(d2)
+	shape2 := &cv2.Doc.Shapes[len(cv2.Doc.Shapes)-1]
+	ft2.HandleMouse(press(15, 8), cv2.Doc)
+	if shape2.FillChar == ' ' {
+		t.Errorf("clicking the diamond's interior did not paint it (FillChar = %q)", shape2.FillChar)
+	}
+	if n := cv2.CellCount(); n != 0 {
+		t.Errorf("the click on the shape wrote %d freehand cells, want 0", n)
+	}
+}
+
+// TestHitTestInterior covers the fill tool's own hit test: it answers "is this
+// on the drawn shape", ignores hidden shapes and keeps HitTest's z-order rule.
+func TestHitTestInterior(t *testing.T) {
+	doc := model.NewDocument()
+	addRect(doc, 5, 5, 4, 4)
+
+	if got := hitTestInterior(doc, 6, 6); got == nil {
+		t.Error("the interior of the rectangle should be hit")
+	}
+	if got := hitTestInterior(doc, 4, 4); got != nil {
+		t.Error("a point outside the bounding box should not be hit")
+	}
+	if got := hitTestInterior(nil, 0, 0); got != nil {
+		t.Error("hit testing a nil document should return nil")
+	}
+
+	// A hidden shape is canvas as far as the fill tool is concerned.
+	hidden := model.NewShape(model.ShapeRect, 20, 20, 4, 4)
+	hidden.Hidden = true
+	doc.AddShape(hidden)
+	if got := hitTestInterior(doc, 21, 21); got != nil {
+		t.Error("a hidden shape should not be filled")
+	}
+
+	// The topmost shape wins, matching HitTest.
+	lower := addRect(doc, 5, 5, 4, 4)
+	upper := model.NewShape(model.ShapeRect, 6, 6, 2, 2)
+	upper.ZIndex = lower.ZIndex + 1
+	doc.AddShape(upper)
+	if got := hitTestInterior(doc, 6, 6); got == nil || got.ID != upper.ID {
+		t.Errorf("hitTestInterior(6,6) = %v, want the shape drawn on top", got)
 	}
 }

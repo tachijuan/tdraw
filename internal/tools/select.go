@@ -621,6 +621,46 @@ func (t *SelectTool) SetSelected(id string) {
 // SelectedIDs returns all selected shape IDs.
 func (t *SelectTool) SelectedIDs() []string { return t.selectedIDs }
 
+// SelectionBounds returns the world-space bounding box of all currently
+// selected shapes as inclusive corners (x0, y0) top-left and (x1, y1)
+// bottom-right. Shapes that no longer exist or are hidden are skipped. It
+// reports false when the document is unknown or no selected shape remains,
+// so callers can simply not draw a box around the selection.
+func (t *SelectTool) SelectionBounds(doc *model.Document) (x0, y0, x1, y1 int, ok bool) {
+	if doc == nil {
+		doc = t.doc
+	}
+	if doc == nil {
+		return 0, 0, 0, 0, false
+	}
+	for _, id := range t.selectedIDs {
+		s := doc.GetShape(id)
+		if s == nil || s.Hidden {
+			continue
+		}
+		sx0, sy0 := s.X, s.Y
+		sx1, sy1 := s.X+s.Width-1, s.Y+s.Height-1
+		if !ok {
+			x0, y0, x1, y1 = sx0, sy0, sx1, sy1
+			ok = true
+			continue
+		}
+		if sx0 < x0 {
+			x0 = sx0
+		}
+		if sy0 < y0 {
+			y0 = sy0
+		}
+		if sx1 > x1 {
+			x1 = sx1
+		}
+		if sy1 > y1 {
+			y1 = sy1
+		}
+	}
+	return
+}
+
 // Selected returns the first selected shape from the given document.
 func (t *SelectTool) Selected(doc *model.Document) *model.Shape {
 	if doc == nil {

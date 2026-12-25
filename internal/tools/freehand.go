@@ -45,8 +45,28 @@ func (b *freehandBase) Style() (char rune, fg, bg string) {
 	return b.drawChar(), b.fg, b.bg
 }
 
-// LastError returns the message from the most recent failed operation.
+// LastError returns the message from the most recent failed operation, or from
+// the most recent character selection: picking a drawing character records a
+// status message here so the application can show what the tool will now draw.
 func (b *freehandBase) LastError() string { return b.err }
+
+// CycleChar steps the drawing character along DrawChars and returns the new
+// character. dir is -1 toward the denser end of the cycle (the "," key) and +1
+// toward the lighter end (the "." key); the walk wraps around at both ends.
+//
+// Only the glyph changes: the foreground and background colors are untouched,
+// so cycling never silently resets a color the caller picked.
+func (b *freehandBase) CycleChar(dir int) rune {
+	next := nextDrawChar(b.drawChar(), dir)
+	b.char = next
+	return next
+}
+
+// announceChar records the status message describing the tool's current drawing
+// character. what names the tool's role in the message ("draw" or "fill").
+func (b *freehandBase) announceChar(what string) {
+	b.err = DrawCharStatus(what, b.drawChar())
+}
 
 // drawChar returns the configured character, applying the default when unset.
 func (b *freehandBase) drawChar() rune {

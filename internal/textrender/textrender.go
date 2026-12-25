@@ -131,7 +131,22 @@ func splitAt(s string, width int) (head, tail string) {
 // InteriorLines returns the shape's content lines as they appear inside the
 // shape: aligned to the interior width and truncated to fit.
 func InteriorLines(s *model.Shape) []string {
-	inner := s.InnerWidth()
+	return interiorLines(s, s.InnerWidth())
+}
+
+// InteriorLinesInset is InteriorLines for a shape whose text area is inset by n
+// columns on each side, as the slanted mermaid shapes do: the lines are
+// truncated and aligned to the narrower width, so the text stays inside the
+// outline instead of running into its slanted edges.
+func InteriorLinesInset(s *model.Shape, n int) []string {
+	w := s.InnerWidth() - 2*n
+	if n <= 0 || w < 0 {
+		w = s.InnerWidth()
+	}
+	return interiorLines(s, w)
+}
+
+func interiorLines(s *model.Shape, inner int) []string {
 	out := make([]string, 0, len(s.Content))
 	for _, line := range s.Content {
 		if inner > 0 && runewidth.StringWidth(line) > inner {

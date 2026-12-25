@@ -16,13 +16,19 @@ const DefaultFillLimit = 500000
 // as spaces, so clicking blank space fills the blank area around the pointer
 // and stops at the first cell holding something else. The search is bounded by
 // the canvas size and by FillTool.Limit.
+//
+// The character is picked with the same "," / "." cycle the pencil uses (see
+// DrawChars); it runs from the densest texture to the lightest and the fill tool
+// starts on the lightest. CursorShape reports it so the cursor previews the
+// next click.
 type FillTool struct {
 	freehandBase
 	doc   *model.Document
 	limit int
 }
 
-// NewFillTool creates a fill tool that paints a dotted character.
+// NewFillTool creates a fill tool that starts on the lightest character of the
+// cycle, which is the "." end the fill tool defaults to.
 func NewFillTool() *FillTool {
 	t := &FillTool{limit: DefaultFillLimit}
 	t.SetStyle('.', "", "")
@@ -62,15 +68,19 @@ func (t *FillTool) SetLimit(n int) {
 	t.limit = n
 }
 
-// HandleKey processes a key press. The fill tool's character and colors are
-// shared with the pencil: "," and "." step through the drawable characters.
+// HandleKey processes a key press. The fill tool steps through the same
+// character cycle as the pencil (see DrawChars): "," moves toward the denser
+// end and "." toward the lighter one, and each press records the new character
+// as a status message so the choice is visible. The colors are kept.
 func (t *FillTool) HandleKey(key string, doc *model.Document) Tool {
 	t.doc = doc
 	switch key {
 	case ",":
-		t.SetStyle(nextPencilChar(t.drawChar(), -1), t.fg, t.bg)
+		t.CycleChar(-1)
+		t.announceChar("fill")
 	case ".":
-		t.SetStyle(nextPencilChar(t.drawChar(), 1), t.fg, t.bg)
+		t.CycleChar(1)
+		t.announceChar("fill")
 	}
 	return nil
 }
@@ -79,18 +89,52 @@ func (t *FillTool) HandleKey(key string, doc *model.Document) Tool {
 // under the pointer (its interior fill character and background), or flood
 // fills the freehand layer when the click lands on empty canvas. Motion and
 // release are ignored.
+//
+// The split between the two cases follows the shape's *visible* outline, not
+// its bounding box: the empty corners of a diamond or a circle belong to the
+// canvas, so clicking there floods the canvas and stops at the drawn outline
+// instead of painting the shape the pointer never touched.
 func (t *FillTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 	t.doc = doc
 	if evt.Type != MousePress || evt.Button != 0 {
 		return nil
 	}
 	// Clicking a shape fills that shape, not the canvas around it.
-	if s := HitTest(doc, evt.X, evt.Y); s != nil {
+	if s := hitTestInterior(doc, evt.X, evt.Y); s != nil {
 		t.fillShape(s)
 		return nil
 	}
 	t.Fill(evt.X, evt.Y)
 	return nil
+}
+
+// hitTestInterior returns the topmost visible shape whose visible interior
+// contains (x, y), or nil when the point is on empty canvas.
+//
+// HitTest answers "is this inside the shape's bounding box", which is the right
+// question for selecting or moving a shape but the wrong one for filling: a
+// click must land on what is actually drawn. The z-order rule matches HitTest,
+// so overlapping shapes are filled by the one drawn on top.
+func hitTestInterior(doc *model.Document, x, y int) *model.Shape {
+	if doc == nil {
+		return nil
+	}
+	var best *model.Shape
+	bestZ := 0
+	for i := range doc.Shapes {
+		s := &doc.Shapes[i]
+		if s.Hidden {
+			continue
+		}
+		if !s.InteriorContains(x, y) {
+			continue
+		}
+		if best == nil || s.ZIndex >= bestZ {
+			best = s
+			bestZ = s.ZIndex
+		}
+	}
+	return best
 }
 
 // fillShape paints a shape's interior with the tool's current character and

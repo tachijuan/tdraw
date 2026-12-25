@@ -94,8 +94,10 @@ func renderModal(title, body, input string, showInput bool, hint string) string 
 }
 
 // modalBlock renders the dialog the user has to answer, or "" when none is up.
-// An open filename prompt wins over the quit confirmation: every keystroke
-// belongs to the prompt, so it is the dialog blocking the user.
+// An open filename prompt wins over every other dialog: every keystroke
+// belongs to the prompt, so it is the dialog blocking the user. The import
+// dialog and the quit confirmation come next, and the create-new-file
+// confirmation is last.
 func (m *appModel) modalBlock() string {
 	switch m.promptKind {
 	case "save":
@@ -104,6 +106,9 @@ func (m *appModel) modalBlock() string {
 		return renderModal("Open", "", m.promptBuf, true, "enter confirm · esc cancel")
 	case "export":
 		return renderModal("Export as", "", m.promptBuf, true, "enter confirm · esc cancel")
+	}
+	if m.importingMermaid {
+		return renderMermaidModal(m.mermaidLines, m.err)
 	}
 	if m.confirmQuit {
 		return renderModal("tdraw", "Unsaved changes — quit?", "", false,
@@ -117,6 +122,53 @@ func (m *appModel) modalBlock() string {
 			"y or enter: create · n: cancel")
 	}
 	return ""
+}
+
+// mermaidModalMaxLines is how many source rows the import dialog shows. A
+// longer source is scrolled so the caret (always on its last line) stays
+// visible, with a row counting the lines hidden above it.
+const mermaidModalMaxLines = 6
+
+// renderMermaidModal draws the Import Mermaid dialog: the mermaid source being
+// composed with a caret on its last line, the error of a failed import when
+// there is one, and the keys that confirm and cancel.
+func renderMermaidModal(lines []string, errMsg string) string {
+	if len(lines) == 0 {
+		lines = []string{""}
+	}
+	shown := lines
+	hidden := 0
+	if len(lines) > mermaidModalMaxLines {
+		shown = lines[len(lines)-mermaidModalMaxLines:]
+		hidden = len(lines) - len(shown)
+	}
+
+	rows := []string{modalTitleSty.Render(padModalRight(" Import Mermaid", modalInnerWidth))}
+	rows = append(rows,
+		modalBodySty.Render(padModalRight(" path to a .mmd file, or paste mermaid source", modalInnerWidth)),
+		modalBodySty.Render(padModalRight("", modalInnerWidth)),
+	)
+	if hidden > 0 {
+		rows = append(rows, modalHintSty.Render(padModalRight(
+			fmt.Sprintf(" ↑ %d more lines", hidden), modalInnerWidth)))
+	}
+	for i, l := range shown {
+		text := modalBodySty.Render(" " + truncateModal(l, modalInnerWidth-3))
+		if i == len(shown)-1 {
+			// The caret trails the last typed character; the row is padded back
+			// to the interior width so every dialog row still lines up.
+			text += modalCursorSty.Render(modalCursorGlyph)
+		}
+		rows = append(rows, padModalRight(text, modalInnerWidth))
+	}
+	if errMsg != "" {
+		rows = append(rows, errStyle.Render(padModalRight(
+			" "+truncateModal(errMsg, modalInnerWidth-2), modalInnerWidth)))
+	}
+	rows = append(rows, modalHintSty.Render(padModalRight(
+		" enter import · ctrl+j newline · esc cancel", modalInnerWidth)))
+
+	return modalStyle.Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 }
 
 // newFileModalBody renders the create-new-file confirmation body: the quoted

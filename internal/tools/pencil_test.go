@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/juan/tdraw/internal/canvas"
@@ -158,11 +159,72 @@ func TestPencilToolCycleCharacter(t *testing.T) {
 		t.Error("'.' should change the draw character")
 	}
 	char := pt.drawChar()
-	for i := 0; i < len(pencilChars); i++ {
+	for i := 0; i < len(DrawChars); i++ {
 		pt.HandleKey(",", pt.doc)
 	}
 	if pt.drawChar() != char {
 		t.Errorf("cycling through the character list did not return to %q, got %q", char, pt.drawChar())
+	}
+}
+
+// TestPencilToolCycleOrderChecksTheDocumentedOrder verifies the cycle really
+// runs from the densest entry to the lightest one and back, in both directions,
+// starting from the pencil's default.
+func TestPencilToolCycleOrderChecksTheDocumentedOrder(t *testing.T) {
+	_, pt := newPencilCanvas(t, 40, 20)
+
+	if got := pt.drawChar(); got != DrawChars[0] {
+		t.Fatalf("the pencil starts on %q, want the densest entry %q", got, DrawChars[0])
+	}
+	pt.HandleKey(".", pt.doc)
+	if got := pt.drawChar(); got != DrawChars[1] {
+		t.Errorf("'.' from the densest entry gave %q, want %q", got, DrawChars[1])
+	}
+	pt.HandleKey(",", pt.doc)
+	if got := pt.drawChar(); got != DrawChars[0] {
+		t.Errorf("',' back from %q gave %q, want %q", DrawChars[1], got, DrawChars[0])
+	}
+	// Walking off the dense end wraps to the light one.
+	pt.HandleKey(",", pt.doc)
+	if got := pt.drawChar(); got != DrawChars[len(DrawChars)-1] {
+		t.Errorf("',' past the densest entry gave %q, want %q", got, DrawChars[len(DrawChars)-1])
+	}
+}
+
+// TestPencilToolCycleReportsTheNewCharacter checks the press is not silent: the
+// tool publishes the character it will draw so the status line can show it.
+func TestPencilToolCycleReportsTheNewCharacter(t *testing.T) {
+	_, pt := newPencilCanvas(t, 40, 20)
+
+	pt.HandleKey(".", pt.doc)
+	msg := pt.LastError()
+	if msg == "" {
+		t.Fatal("picking a character should record a status message")
+	}
+	if !strings.Contains(msg, string(pt.drawChar())) {
+		t.Errorf("the message %q does not name the selected character %q", msg, pt.drawChar())
+	}
+	if !strings.Contains(msg, "[,.]") {
+		t.Errorf("the message %q does not repeat the keys that change it", msg)
+	}
+	// The cursor previews the selection, exactly like the fill tool's.
+	if pt.CursorShape() != pt.drawChar() {
+		t.Errorf("CursorShape() = %q, want the selected character %q", pt.CursorShape(), pt.drawChar())
+	}
+}
+
+// TestPencilToolCycleKeepsColors verifies cycling only ever changes the glyph.
+func TestPencilToolCycleKeepsColors(t *testing.T) {
+	_, pt := newPencilCanvas(t, 40, 20)
+	pt.SetStyle('#', "205", "16")
+
+	pt.HandleKey(".", pt.doc)
+	char, fg, bg := pt.Style()
+	if char == '#' {
+		t.Error("'.' should have changed the character")
+	}
+	if fg != "205" || bg != "16" {
+		t.Errorf("cycling changed the colors to %q/%q, want 205/16", fg, bg)
 	}
 }
 
