@@ -1,152 +1,78 @@
-# tdraw - ASCII Drawing TUI
+# tdraw — ASCII Drawing TUI
 
-A powerful terminal-based ASCII drawing application inspired by Monodraw, built in Go with Bubble Tea.
+**Version 0.1.0**
+
+A terminal-based ASCII drawing application inspired by [Monodraw](https://monodraw.helftone.com), built in Go with Bubble Tea. Shapes are real objects that can be moved, resized, and grouped, with connectors that automatically follow them — like Visio, in ASCII.
 
 ## Features
 
 ### Drawing Tools (11 total)
-- **Select** (v) - Select, move, and manipulate shapes
-- **Rectangle** (r) - Draw rectangles with borders and colors
-- **Text** (t) - Add and edit text boxes
-- **Pencil** (p) - Freehand drawing
-- **Eraser** (e) - Erase freehand drawings
-- **Fill** (f) - Fill enclosed regions
-- **Connector** (c) - Draw connectors between shapes with orthogonal or staircase routing
-- **Diamond** (w) - Create diamond shapes
-- **Circle** (o) - Create circle shapes
-- **Parallelogram** (l) - Create parallelogram shapes
-- **Figlet** (g) - Generate ASCII art banners
+- **Select** (`v`) - Select, move, resize, and manipulate shapes and connectors
+- **Rectangle** (`r`) - Draw rectangles with borders, fills, and colors
+- **Text** (`t`) - Add and edit text boxes
+- **Pencil** (`p`) - Freehand drawing
+- **Eraser** (`e`) - Erase freehand drawings
+- **Fill** (`f`) - Flood-fill regions or fill shape interiors
+- **Connector** (`c`) - Connect shapes with orthogonal or staircase routing
+- **Diamond** (`w`), **Circle** (`o`), **Parallelogram** (`l`) - Drag to create
+- **Figlet** (`g`) - Generate ASCII art banners with live preview
 
-### Shape Properties
+### Shapes as Objects
 - Multiple border styles (single, double, rounded, ASCII, heavy)
-- Foreground and background colors
-- Fill characters
+- Foreground/background colors and fill characters
 - Drop shadows
-- Custom connection points
+- Four default connection points per shape
+- Stacking order (bring to front / send to back with `[` / `]`)
+- Groups for unified movement (`Shift+G` / `Shift+U`)
+- Resize by dragging the corner handle (`◆`, or `+` in ASCII mode)
 
 ### Connectors
-- Orthogonal routing (right-angle paths)
-- Staircase routing (diagonal paths)
-- Arrow heads (start and/or end)
-- Line styles (solid, dashed, dotted)
-- Automatic pathfinding around obstacles
-- Connectors follow shapes when moved
-
-### Freehand Drawing
-- Pencil with multiple characters (cycle with [ and ])
-- Eraser tool
-- Fill tool for enclosed regions
-- Color support
+- Orthogonal and staircase routing with automatic pathfinding around obstacles
+- Arrow heads (start and/or end) and line styles (solid, dashed, dotted)
+- Connectors follow their shapes when moved
+- In select mode: click a line to select it, drag endpoints (`o`) to
+  re-attach, drag the line to re-route through a corner (waypoints marked
+  `+`, persisted in saved files)
 
 ### Text Editing
-- Multi-line text boxes
-- Left, center, and right alignment
-- Auto-resize to fit content
-- Border toggle
+- Double-click any shape to type text inside it, with a visible block cursor
+- Text is centered dynamically while you type (left/center/right via `Ctrl+L`)
+- FIGlet banners can be re-edited by double-clicking them
+- All text input (shapes, figlet, filename dialogs) shows a cursor
 
 ### Drawing Modes
 - Press `m` to toggle between **extended** (Unicode box-drawing) and
-  **pure ASCII** (32-127 only) glyph modes, like Monodraw's text mode
+  **pure ASCII** (32–127 only) glyph modes, like Monodraw
 - The status bar shows the current mode (`ascii` / `ext`)
 
-### Organization
-- Groups - combine shapes for unified movement (Shift+G / Shift+U)
-- Alignment guides - snap to edges and centers
-- Focus mode - hide non-selected shapes (Shift+F)
-- Multi-select with shift-click or drag
-
-### Resizing
-- Select a shape with the Select tool (v)
-- A resize handle (◆, or + in ASCII mode) appears at the shape's
-  bottom-right corner
-- Drag the handle to resize (minimum 2x2)
-- Arrow keys nudge the selected shape
-- Diamond, circle, and parallelogram shapes are drawn by dragging,
-  just like rectangles, and can be resized the same way
-
-### Connectors (select mode)
-- Click a connector's line to select it (highlighted in yellow)
-- Drag an endpoint (marked `o`) to re-attach it to another
-  connection point; a `*` preview shows where it will snap
-- Drag the line itself to re-route it through a new corner
-  (waypoints are marked `+` and persist in saved files)
-- `Delete` removes the selected connector
-
-### Text Editing
-- Double-click any shape to type text inside it (like Monodraw)
-- Enter for a new line, Esc to finish, Ctrl+L to change alignment
-
-### Fill
-- Click inside a shape to fill its interior (clipped to the shape's
-  outline — diamonds and parallelograms fill correctly, no corner
-  leaks)
-- Click empty canvas to flood-fill freehand cells; shapes act as
-  walls so the fill stops at their outlines
-
-### Undo
-- Every gesture (fill, draw, move, resize, connector edit, delete,
-  figlet, text editing) is one undo step
-- Ctrl+Z / Ctrl+Y undo and redo, up to 100 levels deep
-
-### Quit Safety
-- Quitting with unsaved changes asks for confirmation
-- Press `q` (or `y`) again to confirm, `n` or Esc to keep drawing
-
-### File Operations
-- Save/Load in .tdraw JSON format (preserves all object properties)
-- Export to plain text
-- Keyboard shortcuts: Ctrl+S (save), Ctrl+O (load), Ctrl+E (export)
-
 ### Undo/Redo
-- Full undo/redo support (Ctrl+Z / Ctrl+Y)
-- Command pattern implementation
-- 100-command history depth
+- Every gesture (draw, fill, move, resize, connector edit, delete, figlet,
+  text editing) is a single undo step
+- `Ctrl+Z` / `Ctrl+Y`, up to 100 levels deep
 
-### Navigation
-- Arrow keys for scrolling
-- Page Up/Down for fast scrolling
-- Shift+Arrow for horizontal scrolling
-- Home to reset viewport
-- Mouse wheel support
+### Dialogs
+- Save, open, and export prompts appear as centered modal pop-ups with an
+  inline text cursor
+- Quitting with unsaved changes raises a confirmation modal
 
-### Help System
-- Press ? to toggle help overlay
-- Comprehensive keyboard shortcut reference
-- Tool-specific hints
-
-## Architecture
+## Usage
 
 ```
-tdraw/
-├── cmd/tdraw/           # Main application
-│   ├── main.go         # Bubble Tea app
-│   ├── help.go         # Help overlay
-│   └── *_test.go       # Integration tests
-├── internal/
-│   ├── canvas/         # Viewport and scrolling
-│   ├── model/          # Core data types (shapes, connectors, documents)
-│   ├── render/         # ASCII rendering engine
-│   ├── tools/          # All 11 drawing tools
-│   ├── connector/      # Pathfinding algorithms
-│   ├── textrender/     # Text layout and alignment
-│   ├── fileio/         # Save/load/export
-│   ├── history/        # Undo/redo system
-│   └── figlet/         # FIGlet banner generation
-└── docs/
-    ├── PLAN.md         # Milestone tracker
-    └── REQUIREMENTS.md # Feature requirements
+usage: tdraw [file.tdraw]
 ```
+
+- `tdraw` — start with a new, empty drawing
+- `tdraw mywork.tdraw` — load that file on startup; `Ctrl+S` saves back to it
+- If the given file does not exist (or can't be read), tdraw asks whether to
+  create a new file with that name
+- `tdraw --help` — print usage
 
 ## Building
 
 ```bash
 go build ./cmd/tdraw
-```
-
-## Running
-
-```bash
-./tdraw
+# or
+make build
 ```
 
 ## Testing
@@ -158,78 +84,77 @@ go test ./...
 ## Keyboard Shortcuts
 
 ### Tools
-- `v` - Select tool
-- `r` - Rectangle tool
-- `t` - Text tool
-- `p` - Pencil tool
-- `e` - Eraser tool
-- `f` - Fill tool
-- `c` - Connector tool
-- `w` - Diamond tool
-- `o` - Circle tool
-- `l` - Parallelogram tool
-- `g` - Figlet tool
+| Key | Tool | Key | Tool |
+|-----|------|-----|------|
+| `v` | Select | `f` | Fill |
+| `r` | Rectangle | `c` | Connector |
+| `t` | Text | `w` | Diamond |
+| `p` | Pencil | `o` | Circle |
+| `e` | Eraser | `l` | Parallelogram |
+| `g` | Figlet | `?` | Help overlay |
 
-### Navigation
-- Arrow keys - Scroll viewport
-- `PgUp`/`PgDn` - Page scroll
-- `Shift+Arrow` - Fast scroll
-- `Home` - Reset viewport
+### Select Mode
+- **Drag** — move shape(s); **drag corner handle** — resize
+- **Double-click** — edit text (or figlet source)
+- **Alt+click** — add to selection (drag on empty canvas rubber-bands)
+- **Click a line** — select connector; **drag endpoint/line** — re-attach / re-route
+- **`[` / `]`** — send to back / bring to front
+- **`b` / `h`** — cycle border style / toggle shadow on the selection
+- **`Del`** — delete selection
+- **`Shift+G` / `Shift+U`** — group / ungroup; **`Shift+F`** — focus mode
 
-### File Operations
-- `Ctrl+S` - Save drawing
-- `Ctrl+O` - Load drawing
-- `Ctrl+E` - Export to text
+### Files & Editing
+- `Ctrl+S` / `Ctrl+O` / `Ctrl+E` — save / open / export (modal prompts)
+- `Ctrl+Z` / `Ctrl+Y` — undo / redo
+- `Ctrl+L` — cycle text alignment; `Esc` — exit any mode to select
 
-### Edit Operations
-- `Ctrl+Z` - Undo
-- `Ctrl+Y` - Redo
-- `Delete` - Delete selected
-- `Escape` - Cancel/Deselect
-- `Shift+G` - Group selected shapes
-- `Shift+U` - Ungroup
-- `Shift+F` - Focus mode (hide non-selected shapes)
+### Freehand Tools
+- `,` / `.` — cycle the drawing character
+- Click a shape with fill to paint its interior
 
-### Tool-Specific
-- `[` / `]` - Cycle pencil character
-- `Ctrl+L` - Cycle text alignment
-- `d` - Cycle connector style (when connector tool active)
-- `s` - Switch connector router (when connector tool active)
-- `a` - Toggle arrow heads (when connector tool active)
-- `b` - Cycle rectangle border style
-- `h` - Toggle rectangle shadow
-- `Tab` - Cycle figlet font
+### Navigation & View
+- Arrow keys / `PgUp` / `PgDn` — scroll; **Home** — reset viewport
+- Mouse wheel and click support
+- `m` — toggle pure-ASCII / extended glyph mode
+- `q` — quit (confirmation modal if the document is dirty)
 
 ### Figlet Tool
-1. Press `g` to activate
-2. Click where you want the banner — a dashed placeholder box appears
-3. Type your text; the banner previews live on the canvas as you type
-4. Press Tab to cycle fonts — the preview re-renders immediately
-5. Press Enter to generate the banner, Escape to cancel
-6. In select mode, double-click an existing banner to edit its text
-   (Enter replaces it in place)
+1. Press `g`, click where the banner goes — a dashed placeholder appears
+2. Type; the banner previews live and re-renders on `Tab` (font cycle)
+3. `Enter` places it, `Esc` cancels; double-click it later to re-edit
 
-### General
-- `?` - Toggle help overlay (compact two-column layout)
-- `m` - Toggle pure-ASCII / extended glyph mode
-- `q` - Quit (confirms first if the document is dirty)
+## Architecture
 
-## Statistics
+```
+tdraw/
+├── cmd/tdraw/           # Bubble Tea app, modals, help overlay
+├── internal/
+│   ├── model/           # Core data types (shapes, connectors, documents)
+│   ├── canvas/          # Cell grid and viewport
+│   ├── render/          # ASCII rendering engine
+│   ├── tools/           # All 11 drawing tools
+│   ├── connector/       # Pathfinding algorithms
+│   ├── textrender/      # Text layout and alignment
+│   ├── fileio/          # Save/load/export (.tdraw JSON, plain text)
+│   ├── history/         # Snapshot-based undo/redo
+│   └── figlet/          # FIGlet banner generation
+└── docs/
+    ├── PLAN.md          # Milestone tracker
+    └── REQUIREMENTS.md  # Feature requirements
+```
 
-- **Lines of Code:** ~12,500 lines of Go
-- **Packages:** 14 internal packages
-- **Tests:** 150+ tests across all packages
-- **Test Coverage:** High coverage on core packages
-- **Build Time:** < 2 seconds
-- **Binary Size:** ~5MB
+The native `.tdraw` format is JSON that preserves every object property
+(position, size, border, colors, connection points, connectors, waypoints,
+groups), so a saved drawing round-trips losslessly. Export flattens the
+whole canvas — shapes, connectors, and freehand drawing — to plain text.
 
 ## Dependencies
 
-- `github.com/charmbracelet/bubbletea` - TUI framework
-- `github.com/charmbracelet/lipgloss` - Styling
-- `github.com/charmbracelet/bubbles` - TUI components
-- `github.com/google/uuid` - UUID generation
-- `github.com/mattn/go-runewidth` - Unicode width calculation
+- `github.com/charmbracelet/bubbletea` — TUI framework
+- `github.com/charmbracelet/lipgloss` — styling
+- `github.com/charmbracelet/bubbles` — TUI components
+- `github.com/google/uuid` — UUID generation
+- `github.com/mattn/go-runewidth` — Unicode width calculation
 
 ## License
 
