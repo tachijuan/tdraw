@@ -96,11 +96,13 @@ func (t *SelectTool) HandleKey(key string, doc *model.Document) Tool {
 	case "escape":
 		t.selectedConnector = ""
 		t.selectedIDs = nil
-	case "shift+g":
+	// Real terminals report Shift+letter for printable keys as the shifted
+	// rune itself ("G"), not "shift+g", so both forms are accepted.
+	case "shift+g", "G":
 		t.groupSelected(doc)
-	case "shift+u":
+	case "shift+u", "U":
 		t.ungroupSelected(doc)
-	case "f", "shift+f":
+	case "f", "shift+f", "F":
 		t.toggleFocusMode(doc)
 	case "]":
 		t.BringToFront(doc)
@@ -136,8 +138,8 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		t.resizing = false
 		t.connDrag = connDragNone
 
-		// Modifying click (Alt; Shift where the terminal reports it): toggle
-		// the shape in or out of the selection instead of replacing it.
+		// Modified click (Shift, or Alt): toggle the shape in or out of the
+		// selection instead of replacing it.
 		if isShiftClick(evt) {
 			s := HitTest(doc, evt.X, evt.Y)
 			if s != nil {
@@ -231,9 +233,7 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		if dx == 0 && dy == 0 {
 			return nil
 		}
-		for _, id := range t.selectedIDs {
-			doc.MoveShape(id, dx, dy)
-		}
+		t.moveSelection(doc, dx, dy)
 		t.lastX, t.lastY = evt.X, evt.Y
 		t.moved = true
 
@@ -847,7 +847,30 @@ func (t *SelectTool) toggleFocusMode(doc *model.Document) {
 }
 
 func (t *SelectTool) nudgeSelected(doc *model.Document, dx, dy int) {
+	t.moveSelection(doc, dx, dy)
+}
+
+// moveSelection shifts every selected shape by (dx, dy), each exactly once.
+// Document.MoveShape already moves all members of a grouped shape's group, so
+// iterating the raw selection would move grouped shapes twice — once per
+// selected member of the same group. Each group is therefore moved only
+// through its first selected member; ungrouped shapes move individually.
+func (t *SelectTool) moveSelection(doc *model.Document, dx, dy int) {
+	if doc == nil {
+		return
+	}
+	movedGroups := make(map[string]bool)
 	for _, id := range t.selectedIDs {
+		s := doc.GetShape(id)
+		if s == nil {
+			continue
+		}
+		if s.GroupID != "" {
+			if movedGroups[s.GroupID] {
+				continue
+			}
+			movedGroups[s.GroupID] = true
+		}
 		doc.MoveShape(id, dx, dy)
 	}
 }
@@ -893,12 +916,12 @@ func (t *SelectTool) finishDragSelect(doc *model.Document) {
 	}
 }
 
-// isShiftClick reports whether the press was a modifying click that should add
-// to or remove from the selection instead of replacing it. Terminals only
-// report Alt for clicks (a shift+click is indistinguishable from a plain one),
-// so the modifier field carried by MouseEvent — Alt — is the trigger.
+// isShiftClick reports whether the press was a modifying click that should
+// toggle the shape in or out of the selection instead of replacing it.
+// Terminals using SGR mouse reporting convey the Shift modifier in click
+// events; Alt is accepted as an alternative modifier.
 func isShiftClick(evt MouseEvent) bool {
-	return evt.Alt
+	return evt.Shift || evt.Alt
 }
 
 // onResizeHandle reports whether (x, y) is on the resize handle of s: the

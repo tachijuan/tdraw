@@ -58,6 +58,13 @@ func Load(path string) (*model.Document, error) {
 		return nil, fmt.Errorf("unsupported file version %d (max %d)", format.Version, currentVersion)
 	}
 
+	// A file without a "groups" field (or with it null) unmarshals to a nil
+	// map; normalise it so the loaded document has the same shape a document
+	// built with NewDocument has, and grouping works on it immediately.
+	if format.Doc != nil && format.Doc.Groups == nil {
+		format.Doc.Groups = make(map[string][]string)
+	}
+
 	return format.Doc, nil
 }
 
@@ -102,7 +109,7 @@ func RenderCanvasToText(cv *canvas.Canvas, doc *model.Document) string {
 			shifted.Shapes[i].X -= b.minX
 			shifted.Shapes[i].Y -= b.minY
 		}
-		r.RenderDocument(buf, shifted, "")
+		r.RenderDocument(buf, shifted, nil)
 		// Connectors reference shapes by ID and are re-routed from the
 		// shapes' current positions, so the shifted copy routes correctly.
 		r.RenderConnectors(buf, shifted)
@@ -209,7 +216,7 @@ func RenderToText(doc *model.Document, width, height int) string {
 	r.RenderCanvasFreehand(buf, canvas.NewCanvas(doc, width, height))
 
 	// Render shapes
-	r.RenderDocument(buf, doc, "")
+	r.RenderDocument(buf, doc, nil)
 
 	// Render connectors
 	r.RenderConnectors(buf, doc)

@@ -113,14 +113,21 @@ type appModel struct {
 
 	// promptKind is the active filename prompt: "" (none), "save", "open", or
 	// "export". While it is set every keystroke belongs to the prompt: printable
-	// keys edit promptBuf, Enter confirms, Esc cancels.
-	promptKind string
-	promptBuf  string
+	// keys edit promptBuf, the arrow keys move promptCursor through it, Enter
+	// confirms, Esc cancels.
+	// promptCursor is the caret's index in promptBuf, counted in runes.
+	promptKind   string
+	promptBuf    string
+	promptCursor int
 
 	// importingMermaid is true while the Import Mermaid dialog is open.
-	// mermaidLines holds the multi-line mermaid source being edited.
-	importingMermaid bool
-	mermaidLines     []string
+	// mermaidLines holds the multi-line mermaid source being edited, and
+	// mermaidCursorLine/Col the caret's position in it (a line index and a rune
+	// column on that line).
+	importingMermaid  bool
+	mermaidLines      []string
+	mermaidCursorLine int
+	mermaidCursorCol  int
 
 	// antsOffset advances the marching-ants dash pattern each frame.
 	// antsPending is true when the animation timer should be running.
@@ -328,6 +335,7 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 	case "i":
 		m.importingMermaid = true
 		m.mermaidLines = []string{""}
+		m.mermaidCursorLine, m.mermaidCursorCol = 0, 0
 		m.err = ""
 		return m, nil
 	case "?":
@@ -382,8 +390,7 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 				m.err = fmt.Sprintf("Saved to %s", path)
 			}
 		} else {
-			m.promptKind = "save"
-			m.promptBuf = "drawing"
+			m.openPrompt("save", "drawing")
 			m.err = ""
 		}
 		return m, nil
@@ -391,31 +398,28 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		// Save As: always prompts, pre-filled with the current filename so the
 		// user can edit it. Confirming adopts the new name (the document keeps
 		// its contents and simply gains a second home on disk).
-		m.promptKind = "save"
 		if m.doc.Filename != "" {
-			m.promptBuf = m.doc.Filename
+			m.openPrompt("save", m.doc.Filename)
 		} else {
-			m.promptBuf = "drawing"
+			m.openPrompt("save", "drawing")
 		}
 		m.err = ""
 		return m, nil
 	case "ctrl+o":
 		// Opening always prompts, pre-filled with the current filename.
-		m.promptKind = "open"
 		if m.doc.Filename != "" {
-			m.promptBuf = m.doc.Filename
+			m.openPrompt("open", m.doc.Filename)
 		} else {
-			m.promptBuf = "drawing.tdraw"
+			m.openPrompt("open", "drawing.tdraw")
 		}
 		m.err = ""
 		return m, nil
 	case "ctrl+e":
 		// Exporting always prompts, pre-filled with the document's stem.
-		m.promptKind = "export"
 		if m.doc.Filename != "" {
-			m.promptBuf = strings.TrimSuffix(m.doc.Filename, filepath.Ext(m.doc.Filename)) + ".txt"
+			m.openPrompt("export", strings.TrimSuffix(m.doc.Filename, filepath.Ext(m.doc.Filename))+".txt")
 		} else {
-			m.promptBuf = "drawing.txt"
+			m.openPrompt("export", "drawing.txt")
 		}
 		m.err = ""
 		return m, nil
@@ -462,15 +466,33 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// openPrompt opens the filename prompt kind with buf pre-filled and the caret
+// at the end of it, ready to be typed over.
+func (m *appModel) openPrompt(kind, buf string) {
+	m.promptKind = kind
+	m.promptBuf = buf
+	m.promptCursor = len([]rune(buf))
+}
+
+// promptRunes returns the prompt buffer as runes.
+func (m *appModel) promptRunes() []rune { return []rune(m.promptBuf) }
+
+// closePrompt dismisses the filename prompt and forgets what was typed.
+func (m *appModel) closePrompt() {
+	m.promptKind = ""
+	m.promptBuf = ""
+	m.promptCursor = 0
+}
+
 // handlePromptKey processes keys while a filename prompt (save, open, or
-// export) is open. Printable keys edit the buffer, backspace deletes, Enter
+// export) is open. Printable keys type at the caret, the arrow keys and Home/End
+// move it, backspace deletes behind it and delete in front of it; Enter
 // confirms, and Escape cancels. A failed operation keeps the prompt open with
 // the error in the status line so the name can be corrected.
 func (m *appModel) handlePromptKey(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "ctrl+c":
-		m.promptKind = ""
-		m.promptBuf = ""
+		m.closePrompt()
 		m.quitting = true
 		return m, tea.Quit
 	case "enter":
@@ -484,22 +506,59 @@ func (m *appModel) handlePromptKey(key string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "escape", "esc":
-		m.promptKind = ""
-		m.promptBuf = ""
+		m.closePrompt()
 		m.err = ""
 		return m, nil
-	case "backspace":
-		if n := len([]rune(m.promptBuf)); n > 0 {
-			r := []rune(m.promptBuf)
-			m.promptBuf = string(r[:n-1])
+	case "left", "ctrl+b":
+		// Move the caret one character left, stopping at the front.
+		m.promptCursor = clampCaret(m.promptCursor-1, len(m.promptRunes()))
+		return m, nil
+	case "right", "ctrl+f":
+		m.promptCursor = clampCaret(m.promptCursor+1, len(m.promptRunes()))
+		return m, nil
+	case "home", "ctrl+a":
+		m.promptCursor = 0
+		return m, nil
+	case "end":
+		m.promptCursor = len(m.promptRunes())
+		return m, nil
+	case "backspace", "ctrl+h":
+		// Delete the character behind the caret and pull the rest left.
+		if r := m.promptRunes(); m.promptCursor > 0 && len(r) > 0 {
+			at := clampCaret(m.promptCursor, len(r))
+			m.promptBuf = string(append(r[:at-1], r[at:]...))
+			m.promptCursor = at - 1
+		}
+		return m, nil
+	case "delete", "ctrl+d":
+		// Delete the character under the caret.
+		if r := m.promptRunes(); len(r) > 0 {
+			at := clampCaret(m.promptCursor, len(r))
+			m.promptBuf = string(append(r[:at], r[at+1:]...))
 		}
 		return m, nil
 	default:
-		// Only printable single-rune keys type into the buffer; named keys
-		// (arrows, pgup, ...) type nothing.
-		if r := []rune(key); len(r) == 1 && r[0] >= 0x20 {
-			m.promptBuf += string(r)
+		// Printable keys type at the caret. A key can carry more than one rune
+		// (a fast burst of typing or a paste reaches the app as a single key
+		// message), so every printable rune of it is inserted; named keys with
+		// no printable text (pgup, ...) type nothing.
+		typed := make([]rune, 0, len(key))
+		for _, r := range []rune(key) {
+			if r >= 0x20 {
+				typed = append(typed, r)
+			}
 		}
+		if len(typed) == 0 {
+			return m, nil
+		}
+		b := m.promptRunes()
+		at := clampCaret(m.promptCursor, len(b))
+		merged := make([]rune, 0, len(b)+len(typed))
+		merged = append(merged, b[:at]...)
+		merged = append(merged, typed...)
+		merged = append(merged, b[at:]...)
+		m.promptBuf = string(merged)
+		m.promptCursor = at + len(typed)
 		return m, nil
 	}
 }
@@ -516,8 +575,7 @@ func (m *appModel) confirmSavePrompt() {
 	m.doc.Filename = path
 	m.doc.Dirty = false
 	m.confirmQuit = false
-	m.promptKind = ""
-	m.promptBuf = ""
+	m.closePrompt()
 	m.err = fmt.Sprintf("Saved to %s", path)
 }
 
@@ -541,8 +599,7 @@ func (m *appModel) confirmOpenPrompt() {
 	// undoing them would restore state into stale objects, so drop the stacks.
 	m.history.Clear()
 	m.confirmQuit = false
-	m.promptKind = ""
-	m.promptBuf = ""
+	m.closePrompt()
 	m.err = fmt.Sprintf("Loaded %s", path)
 }
 
@@ -558,8 +615,7 @@ func (m *appModel) confirmExportPrompt() {
 		m.err = fmt.Sprintf("Export failed: %v", err)
 		return
 	}
-	m.promptKind = ""
-	m.promptBuf = ""
+	m.closePrompt()
 	m.err = fmt.Sprintf("Exported to %s", path)
 }
 
@@ -666,7 +722,7 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	evt := tools.MouseEvent{X: wx, Y: wy, Button: mouseButton(msg.Button), Alt: msg.Alt}
+	evt := tools.MouseEvent{X: wx, Y: wy, Button: mouseButton(msg.Button), Shift: msg.Shift, Alt: msg.Alt}
 	switch msg.Action {
 	case tea.MouseActionPress:
 		evt.Type = tools.MousePress
@@ -702,9 +758,14 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// their composer, any other shape opens its text editor (like Monodraw).
 	// Only presses count towards the double-click window, so a press that
 	// follows a release at the same cell (e.g. grabbing a resize handle right
-	// after drawing) is not mistaken for a double-click.
+	// after drawing) is not mistaken for a double-click. A modified press
+	// (Shift/Alt) never TRIGGERS the editor — repeated shift+clicks keep
+	// toggling the selection — but it still records its click, so the plain
+	// press right after a shift+click on the same cell is not mistaken for
+	// the second half of a double-click either.
 	if evt.Type == tools.MousePress && evt.Button == 0 {
-		wasDouble := active.Key() == m.sel.Key() && m.isDoubleClick(wx, wy)
+		modified := evt.Shift || evt.Alt
+		wasDouble := !modified && active.Key() == m.sel.Key() && m.isDoubleClick(wx, wy)
 		m.lastClickTime = time.Now()
 		m.lastClickX, m.lastClickY = wx, wy
 		if wasDouble {
@@ -844,9 +905,11 @@ func (m *appModel) View() string {
 	buf := render.NewCellBuffer(cw, ch)
 	m.renderer.RenderCanvasFreehand(buf, m.cv)
 	shifted := viewportShifted(m.doc, m.cv.ViewportX, m.cv.ViewportY)
-	m.renderer.RenderDocument(buf, shifted, m.selectedID())
+	m.renderer.RenderDocument(buf, shifted, m.selectedIDsForRender())
 	m.paintSelectionHandles(buf, shifted)
 	m.paintMultiSelectionBox(buf, shifted)
+	// The rubber-band rectangle follows an in-progress drag-select.
+	m.paintDragSelectRect(buf)
 	// Grabbable connection points are marked under the connectors, so a line
 	// and its arrowhead are never hidden by a point marker.
 	m.paintConnectionPointHints(buf, shifted)
@@ -1047,6 +1110,8 @@ func runeDisplayWidth(r rune) int {
 // selectedID returns the ID of the selected shape, or "". While a text edit is
 // in progress the edited shape is reported too, so it is drawn with the
 // selection highlight: that is a visible cue that the object is being edited.
+// With a multi-selection this is the first selected shape; the resize handle
+// and text-edit cue attach to it.
 func (m *appModel) selectedID() string {
 	if s := m.text.Shape(m.doc); s != nil {
 		return s.ID
@@ -1055,6 +1120,19 @@ func (m *appModel) selectedID() string {
 		return s.ID
 	}
 	return ""
+}
+
+// selectedIDsForRender returns the IDs of every shape that should be drawn
+// with the selection highlight: the whole select-tool selection (so every
+// member of a multi-selection is highlighted, not just the first), plus the
+// shape being text-edited, which is highlighted as a cue that it is being
+// edited.
+func (m *appModel) selectedIDsForRender() []string {
+	ids := append([]string(nil), m.sel.SelectedIDs()...)
+	if s := m.text.Shape(m.doc); s != nil {
+		ids = append(ids, s.ID)
+	}
+	return ids
 }
 
 // paintSelectionHandles marks the resize handle (bottom-right corner) of the
@@ -1113,6 +1191,51 @@ func (m *appModel) paintMultiSelectionBox(buf *render.CellBuffer, shifted *model
 		return
 	}
 	m.renderer.RenderMarchingBox(buf, minX, minY, maxX, maxY, m.antsOffset)
+}
+
+// paintDragSelectRect draws the rubber-band rectangle while a drag-select is
+// in progress: a solid outline around the region being dragged, so the user
+// can see what the selection will cover before releasing. The rectangle is
+// reported in world coordinates by the select tool; it is shifted into screen
+// space here. Out-of-buffer cells are clipped by CellBuffer.Set.
+func (m *appModel) paintDragSelectRect(buf *render.CellBuffer) {
+	if !m.sel.IsSelecting() {
+		return
+	}
+	x0, y0, x1, y1 := m.sel.SelectionRect()
+	// World -> screen.
+	x0 -= m.cv.ViewportX
+	y0 -= m.cv.ViewportY
+	x1 -= m.cv.ViewportX
+	y1 -= m.cv.ViewportY
+	horiz, vert := '─', '│'
+	tl, tr, bl, br := '┌', '┐', '└', '┘'
+	if model.ASCIIOnly() {
+		horiz, vert = '-', '|'
+		tl, tr, bl, br = '+', '+', '+', '+'
+	}
+	cell := render.Cell{FGColor: render.ColorSelectionHandle}
+	// Horizontal edges.
+	cell.Rune = horiz
+	for x := x0; x <= x1; x++ {
+		buf.Set(x, y0, cell)
+		buf.Set(x, y1, cell)
+	}
+	// Vertical edges.
+	cell.Rune = vert
+	for y := y0; y <= y1; y++ {
+		buf.Set(x0, y, cell)
+		buf.Set(x1, y, cell)
+	}
+	// Corners last, so they are never overwritten by an edge.
+	cell.Rune = tl
+	buf.Set(x0, y0, cell)
+	cell.Rune = tr
+	buf.Set(x1, y0, cell)
+	cell.Rune = bl
+	buf.Set(x0, y1, cell)
+	cell.Rune = br
+	buf.Set(x1, y1, cell)
 }
 
 // paintFigletPreview draws a live preview of the banner being composed: a

@@ -25,7 +25,7 @@ func TestRenderConnectorStraight(t *testing.T) {
 	doc.AddConnector(conn)
 
 	buf := NewCellBuffer(10, 3)
-	NewRenderer().RenderDocument(buf, doc, "")
+	NewRenderer().RenderDocument(buf, doc, nil)
 	NewRenderer().RenderConnectors(buf, doc)
 
 	want := []string{

@@ -28,9 +28,13 @@ type MouseEvent struct {
 	X      int // world coordinates
 	Y      int
 	Button int // 0=left, 1=middle, 2=right
-	// Alt reports whether the Alt modifier was held for this event. Terminals
-	// report Alt+click this way (there is no Shift+click), so Alt is the
-	// modifier that adds to or removes from a selection.
+	// Shift reports whether the Shift modifier was held for this event.
+	// Terminals using SGR mouse reporting (mode 1006) convey Shift+click in
+	// the button code's modifier bits, so Shift is the modifier that toggles
+	// a shape in or out of the selection.
+	Shift bool
+	// Alt reports whether the Alt modifier was held for this event. Alt is
+	// accepted as an alternative selection-toggle modifier.
 	Alt bool
 }
 

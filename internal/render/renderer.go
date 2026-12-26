@@ -44,15 +44,22 @@ func (r *Renderer) RenderShape(buf *CellBuffer, shape *model.Shape, selected boo
 	r.renderBody(buf, shape, selected)
 }
 
-// RenderDocument draws every visible shape of a document in Z order.
-// The shape whose ID matches selectedID is drawn as selected.
-func (r *Renderer) RenderDocument(buf *CellBuffer, doc *model.Document, selectedID string) {
+// RenderDocument draws every visible shape of a document in Z order. Every
+// shape whose ID appears in selectedIDs is drawn as selected, so a
+// multi-selection highlights all of its members, not just one.
+func (r *Renderer) RenderDocument(buf *CellBuffer, doc *model.Document, selectedIDs []string) {
 	if r == nil || buf == nil || doc == nil {
 		return
 	}
+	selected := make(map[string]bool, len(selectedIDs))
+	for _, id := range selectedIDs {
+		if id != "" {
+			selected[id] = true
+		}
+	}
 	for _, i := range drawOrder(doc) {
 		s := &doc.Shapes[i]
-		r.RenderShape(buf, s, s.ID == selectedID && selectedID != "")
+		r.RenderShape(buf, s, selected[s.ID])
 	}
 }
 

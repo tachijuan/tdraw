@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -137,6 +138,140 @@ func TestMultiSelectionBoundingBoxDisappears(t *testing.T) {
 		for x := 0; x < 140; x++ {
 			if c, _ := clearBox().Get(x, y); !c.Blank() {
 				t.Fatalf("bounding box drawn for a single selection at (%d,%d)", x, y)
+			}
+		}
+	}
+}
+
+// cellAt returns the rune at display column x, row y of a rendered view, or 0
+// when the coordinates fall outside it.
+func cellAt(view string, x, y int) rune {
+	lines := strings.Split(view, "\n")
+	if y < 0 || y >= len(lines) {
+		return 0
+	}
+	rs := []rune(lines[y])
+	if x < 0 || x >= len(rs) {
+		return 0
+	}
+	return rs[x]
+}
+
+// TestDragSelectRubberBandVisibleDuringDrag verifies that dragging on empty
+// canvas with the select tool draws a rectangle outline that follows the
+// cursor while the drag is in progress, and that it disappears on release.
+func TestDragSelectRubberBandVisibleDuringDrag(t *testing.T) {
+	model.SetASCIIOnly(false)
+	defer model.SetASCIIOnly(false)
+
+	m := newApp(t)
+	drawRectAt(t, m, 2, 2, 8, 6)    // world (2,1)-(8,5)
+	drawRectAt(t, m, 14, 8, 20, 12) // world (14,7)-(20,11)
+	m = sendKey(t, m, "v")
+	// Clear the auto-selection the shape tools hand over.
+	m = sendKey(t, m, "escape")
+
+	viewBefore := stripANSI(m.View())
+
+	// Press on empty canvas and drag: screen (25,3)->(35,10) is world
+	// (25,2)->(35,9) with the viewport at the origin.
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 25, 3)
+	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, 35, 10)
+	if !m.sel.IsSelecting() {
+		t.Fatal("drag-select did not start")
+	}
+
+	hdr := m.headerH
+	viewDuring := stripANSI(m.View())
+
+	// The rubber band must add line glyphs to the frame.
+	if countGlyphs(viewDuring, lineGlyphSet) <= countGlyphs(viewBefore, lineGlyphSet) {
+		t.Errorf("drag-select added no line glyphs to the frame:\nbefore:\n%s\nduring:\n%s", viewBefore, viewDuring)
+	}
+
+	// The rectangle outline spans screen (25,2)-(35,9): corners and an edge
+	// midpoint carry the rubber-band glyphs.
+	corners := []struct {
+		x, y int
+		r    rune
+	}{
+		{25, hdr + 2, '┌'}, {35, hdr + 2, '┐'},
+		{25, hdr + 9, '└'}, {35, hdr + 9, '┘'},
+	}
+	for _, c := range corners {
+		if got := cellAt(viewDuring, c.x, c.y); got != c.r {
+			t.Errorf("rubber-band corner (%d,%d) = %q, want %q", c.x, c.y, got, c.r)
+		}
+	}
+	if got := cellAt(viewDuring, 30, hdr+2); got != '─' {
+		t.Errorf("rubber-band top edge at (30,%d) = %q, want %q", hdr+2, got, '─')
+	}
+	if got := cellAt(viewDuring, 25, hdr+5); got != '│' {
+		t.Errorf("rubber-band left edge at (25,%d) = %q, want %q", hdr+5, got, '│')
+	}
+
+	// Release: the drag ends and the rubber band disappears.
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 35, 10)
+	if m.sel.IsSelecting() {
+		t.Error("drag-select still active after release")
+	}
+	viewAfter := stripANSI(m.View())
+	if got := cellAt(viewAfter, 25, hdr+2); got == '┌' {
+		t.Error("rubber-band corner survived the release")
+	}
+}
+
+// TestDragSelectMarchingAntsAfterRelease verifies that a drag-select over
+// multiple shapes selects them and arms the marching-ants bounding box after
+// the release (the rubber-band rectangle itself is gone by then).
+func TestDragSelectMarchingAntsAfterRelease(t *testing.T) {
+	model.SetASCIIOnly(false)
+	defer model.SetASCIIOnly(false)
+
+	m := newApp(t)
+	drawRectAt(t, m, 2, 2, 8, 6)    // world (2,1)-(8,5)
+	drawRectAt(t, m, 14, 8, 20, 12) // world (14,7)-(20,11)
+	m = sendKey(t, m, "v")
+	m = sendKey(t, m, "escape")
+
+	// Marquee over both shapes: world (1,0)-(22,12).
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 1, 1)
+	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, 22, 13)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 22, 13)
+	if ids := m.sel.SelectedIDs(); len(ids) != 2 {
+		t.Fatalf("drag-select selected %d shapes (%v), want 2", len(ids), ids)
+	}
+	if !m.antsPending {
+		t.Fatal("drag-select did not arm the marching-ants timer")
+	}
+
+	// The marching-ants box is drawn around the union of the selection.
+	buf := render.NewCellBuffer(140, 22)
+	m.paintMultiSelectionBox(buf, viewportShifted(m.doc, m.cv.ViewportX, m.cv.ViewportY))
+	dashes := 0
+	for y := 0; y < 22; y++ {
+		for x := 0; x < 140; x++ {
+			c, _ := buf.Get(x, y)
+			if c.Blank() {
+				continue
+			}
+			if c.FGColor != render.ColorSelectionHandle {
+				t.Errorf("box cell (%d,%d) has colour %q, want %q", x, y, c.FGColor, render.ColorSelectionHandle)
+			}
+			dashes++
+		}
+	}
+	if dashes == 0 {
+		t.Fatal("no marching ants after the drag-select release")
+	}
+
+	// The rubber band itself is gone after the release.
+	rub := render.NewCellBuffer(140, 22)
+	m.paintDragSelectRect(rub)
+	for y := 0; y < 22; y++ {
+		for x := 0; x < 140; x++ {
+			if c, _ := rub.Get(x, y); !c.Blank() {
+				t.Fatalf("rubber band survived the release at (%d,%d)", x, y)
 			}
 		}
 	}

@@ -289,3 +289,153 @@ func TestSaveAsOnUntitledDocPrompts(t *testing.T) {
 		t.Errorf("promptBuf = %q, want drawing", m.promptBuf)
 	}
 }
+
+// TestPromptArrowKeysMoveCaret verifies the arrow keys move the caret through a
+// filename prompt instead of doing nothing: typing after moving left splices the
+// text in at the caret, and the caret glyph is drawn at that position.
+func TestPromptArrowKeysMoveCaret(t *testing.T) {
+	m := newApp(t)
+	m = sendKey(t, m, "ctrl+o")
+	if m.promptKind != "open" {
+		t.Fatalf("promptKind = %q, want open", m.promptKind)
+	}
+	// The pre-filled name has the caret at its end.
+	if got, want := m.promptCursor, len([]rune(m.promptBuf)); got != want {
+		t.Fatalf("promptCursor = %d, want %d (end of %q)", got, want, m.promptBuf)
+	}
+
+	m = clearPromptBuf(t, m)
+	m = typeRunes(t, m, "abcd")
+	if m.promptCursor != 4 {
+		t.Fatalf("promptCursor = %d, want 4", m.promptCursor)
+	}
+
+	// Two lefts park the caret between "ab" and "cd".
+	m = sendSpecial(t, m, tea.KeyLeft)
+	m = sendSpecial(t, m, tea.KeyLeft)
+	if m.promptCursor != 2 {
+		t.Fatalf("promptCursor after two lefts = %d, want 2", m.promptCursor)
+	}
+	// The dialog draws the caret there, not after the text.
+	rows := modalRows(m.modalBlock())
+	row := rows[findRow(rows, "ab")]
+	if !strings.Contains(row, "ab"+modalCursorGlyph+"cd") {
+		t.Errorf("the caret is not between ab and cd: %q", row)
+	}
+
+	// Typing there splices the text in and moves the caret past it.
+	m = typeRunes(t, m, "X")
+	if m.promptBuf != "abXcd" {
+		t.Errorf("promptBuf = %q, want abXcd", m.promptBuf)
+	}
+	if m.promptCursor != 3 {
+		t.Errorf("promptCursor = %d, want 3", m.promptCursor)
+	}
+
+	// Right moves forward again; the buffer is unchanged.
+	m = sendSpecial(t, m, tea.KeyRight)
+	if m.promptCursor != 4 || m.promptBuf != "abXcd" {
+		t.Errorf("after right: cursor %d buf %q, want 4 and abXcd", m.promptCursor, m.promptBuf)
+	}
+
+	// The caret stops at both ends of the buffer.
+	for i := 0; i < 10; i++ {
+		m = sendSpecial(t, m, tea.KeyLeft)
+	}
+	if m.promptCursor != 0 {
+		t.Errorf("promptCursor = %d, want 0 at the front", m.promptCursor)
+	}
+	for i := 0; i < 10; i++ {
+		m = sendSpecial(t, m, tea.KeyRight)
+	}
+	if m.promptCursor != 5 {
+		t.Errorf("promptCursor = %d, want 5 at the end", m.promptCursor)
+	}
+}
+
+// TestPromptBackspaceAndDeleteRespectCaret verifies backspace cuts behind the
+// caret and delete in front of it, at the caret rather than at the buffer's end.
+func TestPromptBackspaceAndDeleteRespectCaret(t *testing.T) {
+	m := newApp(t)
+	m = sendKey(t, m, "ctrl+o")
+	m = clearPromptBuf(t, m)
+	m = typeRunes(t, m, "abcd")
+
+	// Home, then delete removes the character under the caret ("a").
+	m = sendKey(t, m, "home")
+	if m.promptCursor != 0 {
+		t.Fatalf("home left the cursor at %d, want 0", m.promptCursor)
+	}
+	m = sendKey(t, m, "delete")
+	if m.promptBuf != "bcd" || m.promptCursor != 0 {
+		t.Errorf("after delete: %q cursor %d, want bcd and 0", m.promptBuf, m.promptCursor)
+	}
+
+	// Right twice, then backspace removes "c".
+	m = sendSpecial(t, m, tea.KeyRight)
+	m = sendSpecial(t, m, tea.KeyRight)
+	m = sendKey(t, m, "backspace")
+	if m.promptBuf != "bd" || m.promptCursor != 1 {
+		t.Errorf("after backspace: %q cursor %d, want bd and 1", m.promptBuf, m.promptCursor)
+	}
+
+	// End puts the caret back at the end, where backspace deletes normally.
+	m = sendKey(t, m, "end")
+	m = sendKey(t, m, "backspace")
+	if m.promptBuf != "b" || m.promptCursor != 1 {
+		t.Errorf("after end+backspace: %q cursor %d, want b and 1", m.promptBuf, m.promptCursor)
+	}
+}
+
+// TestPromptCaretSurvivesLongNames verifies a name longer than the dialog scrolls
+// so the caret stays visible, and that typing at the front still edits there.
+func TestPromptCaretSurvivesLongNames(t *testing.T) {
+	m := newApp(t)
+	m = sendKey(t, m, "ctrl+o")
+	m = clearPromptBuf(t, m)
+	m = typeRunes(t, m, strings.Repeat("x", modalInnerWidth))
+
+	// Home scrolls the window to the front of the name.
+	m = sendKey(t, m, "home")
+	if m.promptCursor != 0 {
+		t.Fatalf("promptCursor = %d, want 0", m.promptCursor)
+	}
+	rows := modalRows(stripANSI(m.modalBlock()))
+	row := rows[findRow(rows, modalCursorGlyph)]
+	if strings.Count(row, modalCursorGlyph) != 1 {
+		t.Fatalf("the caret is not drawn exactly once in %q", row)
+	}
+	// The caret sits at the front of the scrolled window: the first non-blank
+	// cell of the row is the caret.
+	trimmed := strings.TrimLeft(row, " │")
+	if !strings.HasPrefix(trimmed, modalCursorGlyph) {
+		t.Errorf("the caret is not at the front of the long name: %q", row)
+	}
+
+	// Typing at the front still splices into the buffer.
+	m = typeRunes(t, m, "Y")
+	if got, want := m.promptBuf, "Y"+strings.Repeat("x", modalInnerWidth); got != want {
+		t.Errorf("promptBuf = %q, want %q", got, want)
+	}
+}
+
+// TestPromptTypingBurstIsNotDropped verifies that a key message carrying more
+// than one rune — what a fast burst of typing or a paste delivers — is typed at
+// the caret instead of being dropped.
+func TestPromptTypingBurstIsNotDropped(t *testing.T) {
+	m := newApp(t)
+	m = sendKey(t, m, "ctrl+o")
+	m = clearPromptBuf(t, m)
+	m = sendKeyMsg(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("plan")})
+	if m.promptBuf != "plan" || m.promptCursor != 4 {
+		t.Errorf("promptBuf = %q cursor %d, want plan and 4", m.promptBuf, m.promptCursor)
+	}
+
+	// A burst in the middle of the name splices there.
+	m = sendSpecial(t, m, tea.KeyLeft)
+	m = sendSpecial(t, m, tea.KeyLeft)
+	m = sendKeyMsg(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("-")})
+	if m.promptBuf != "pl-an" || m.promptCursor != 3 {
+		t.Errorf("promptBuf = %q cursor %d, want pl-an and 3", m.promptBuf, m.promptCursor)
+	}
+}

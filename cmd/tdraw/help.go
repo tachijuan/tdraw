@@ -106,7 +106,7 @@ func (h *HelpOverlay) Render() string {
 		{"drag shape", "move"},
 		{"drag +", "resize"},
 		{"dbl-click", "edit text"},
-		{"alt+click", "add to sel."},
+		{"sh+click", "toggle in sel."},
 		{"click line", "select line"},
 		{"drag end", "re-attach"},
 		{"drag line", "re-route"},
@@ -120,6 +120,7 @@ func (h *HelpOverlay) Render() string {
 		{"ctrl+o", "open"},
 		{"ctrl+e", "export"},
 		{"i", "import mermaid"},
+		{"arrows", "move caret"},
 		{"ctrl+z/y", "undo/redo"},
 		{"q", "quit"},
 	})

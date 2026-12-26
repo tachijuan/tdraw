@@ -340,9 +340,9 @@ func TestRenderShapeNilSafety(t *testing.T) {
 	r.RenderShape(buf, nil, false)
 	r.RenderShape(nil, model.NewShape(model.ShapeRect, 0, 0, 2, 2), false)
 	r.RenderShape(buf, model.NewShape(model.ShapeRect, 0, 0, 0, 0), false)
-	r.RenderDocument(buf, nil, "")
+	r.RenderDocument(buf, nil, nil)
 	r.RenderSelectionBox(buf, nil)
-	r.RenderDocument(NewCellBuffer(0, 0), model.NewDocument(), "x")
+	r.RenderDocument(NewCellBuffer(0, 0), model.NewDocument(), []string{"x"})
 }
 
 func TestRenderShapeClippedByBuffer(t *testing.T) {
@@ -384,7 +384,7 @@ func TestRenderDocumentZOrder(t *testing.T) {
 	doc.AddShape(low)
 
 	buf := NewCellBuffer(6, 6)
-	NewRenderer().RenderDocument(buf, doc, "")
+	NewRenderer().RenderDocument(buf, doc, nil)
 
 	// (1,1) is inside both boxes: the top one's interior color must show.
 	if c, _ := buf.Get(1, 1); c.FGColor != "196" {
@@ -404,12 +404,35 @@ func TestRenderDocumentSelection(t *testing.T) {
 	doc.AddShape(b)
 
 	buf := NewCellBuffer(8, 3)
-	NewRenderer().RenderDocument(buf, doc, b.ID)
+	NewRenderer().RenderDocument(buf, doc, []string{b.ID})
 
 	ca, _ := buf.Get(0, 0)
 	cb, _ := buf.Get(4, 0)
 	if ca.FGColor == ColorSelected {
 		t.Error("shape A should not be highlighted")
+	}
+	if cb.FGColor != ColorSelected {
+		t.Errorf("shape B fg = %q, want %q", cb.FGColor, ColorSelected)
+	}
+}
+
+// TestRenderDocumentMultiSelection verifies that every ID in the selection is
+// drawn with the selection highlight, not just the first: a shift-click or
+// marquee multi-selection must light up all of its members.
+func TestRenderDocumentMultiSelection(t *testing.T) {
+	doc := model.NewDocument()
+	a := model.NewShape(model.ShapeRect, 0, 0, 3, 3)
+	b := model.NewShape(model.ShapeRect, 4, 0, 3, 3)
+	doc.AddShape(a)
+	doc.AddShape(b)
+
+	buf := NewCellBuffer(8, 3)
+	NewRenderer().RenderDocument(buf, doc, []string{a.ID, b.ID})
+
+	ca, _ := buf.Get(0, 0)
+	cb, _ := buf.Get(4, 0)
+	if ca.FGColor != ColorSelected {
+		t.Errorf("shape A fg = %q, want %q (every selected shape is highlighted)", ca.FGColor, ColorSelected)
 	}
 	if cb.FGColor != ColorSelected {
 		t.Errorf("shape B fg = %q, want %q", cb.FGColor, ColorSelected)

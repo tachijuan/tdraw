@@ -137,6 +137,12 @@ func (d *Document) GetConnector(id string) *Connector {
 // GroupShapes groups the given shape IDs under a new group.
 func (d *Document) GroupShapes(ids []string) string {
 	gid := uuid.New().String()
+	// A document that did not come from NewDocument (a JSON file without a
+	// "groups" field unmarshals to a nil map) must still accept grouping:
+	// assigning to a nil map panics.
+	if d.Groups == nil {
+		d.Groups = make(map[string][]string)
+	}
 	members := make([]string, len(ids))
 	copy(members, ids)
 	sort.Strings(members)
@@ -179,11 +185,15 @@ func (d *Document) MoveShape(id string, dx, dy int) {
 					ms.Y += dy
 				}
 			}
+			d.Dirty = true
+			return
 		}
-	} else {
-		s.X += dx
-		s.Y += dy
+		// The GroupID references a group the document does not know (a stale
+		// reference from a foreign or hand-edited file). Move the shape itself
+		// so dragging a grouped shape is never silently swallowed.
 	}
+	s.X += dx
+	s.Y += dy
 	d.Dirty = true
 }
 

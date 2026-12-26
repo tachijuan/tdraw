@@ -52,7 +52,10 @@ A terminal-based ASCII drawing application inspired by [Monodraw](https://monodr
 
 ### Dialogs
 - Save, open, and export prompts appear as centered modal pop-ups with an
-  inline text cursor
+  inline text cursor; the arrow keys (and `Home` / `End`) move it, `Backspace`
+  and `Del` cut at the caret
+- The Import Mermaid dialog is a multi-line editor: arrow keys move the caret
+  across lines, `Ctrl+J` breaks the line at the caret
 - Quitting with unsaved changes raises a confirmation modal
 
 ## Usage
@@ -96,7 +99,7 @@ go test ./...
 ### Select Mode
 - **Drag** — move shape(s); **drag corner handle** — resize
 - **Double-click** — edit text (or figlet source)
-- **Alt+click** — add to selection (drag on empty canvas rubber-bands)
+- **Shift+click** — toggle a shape in/out of the selection (Alt+click works too; drag on empty canvas rubber-bands)
 - **Click a line** — select connector; **drag endpoint/line** — re-attach / re-route
 - **`[` / `]`** — send to back / bring to front
 - **`b` / `h`** — cycle border style / toggle shadow on the selection
@@ -104,7 +107,8 @@ go test ./...
 - **`Shift+G` / `Shift+U`** — group / ungroup; **`Shift+F`** — focus mode
 
 ### Files & Editing
-- `Ctrl+S` / `Ctrl+O` / `Ctrl+E` — save / open / export (modal prompts)
+- `Ctrl+S` / `Ctrl+O` / `Ctrl+E` — save / open / export (modal prompts; arrow
+  keys move the caret in the name field)
 - `Ctrl+Shift+S` — save as (prompts for a name even when the document
   already has one)
 - `Ctrl+Z` / `Ctrl+Y` — undo / redo

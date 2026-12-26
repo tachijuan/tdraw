@@ -28,7 +28,7 @@ func findRow(rows []string, sub string) int {
 // TestRenderModalUniformWidths verifies every dialog row occupies the same
 // display width, which is what lets overlayBlock centre it on one column.
 func TestRenderModalUniformWidths(t *testing.T) {
-	modal := stripANSI(renderModal("Save as", "Some body text", "drawing.tdraw", true, "enter confirm · esc cancel"))
+	modal := stripANSI(renderModal("Save as", "Some body text", "drawing.tdraw", true, len([]rune("drawing.tdraw")), "enter confirm · esc cancel"))
 	rows := strings.Split(modal, "\n")
 	if len(rows) < 5 {
 		t.Fatalf("modal has %d rows, want at least 5:\n%s", len(rows), modal)

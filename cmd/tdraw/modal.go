@@ -38,13 +38,12 @@ func padModalRight(s string, w int) string {
 	return s
 }
 
-// truncateModal shortens s to at most w display columns, so a very long
-// filename cannot push the caret past the right edge of the dialog.
-func truncateModal(s string, w int) string {
-	if lipgloss.Width(s) <= w {
-		return s
+// truncateRunes shortens r to at most w display columns, dropping whatever does
+// not fit.
+func truncateRunes(r []rune, w int) []rune {
+	if w <= 0 {
+		return nil
 	}
-	r := []rune(s)
 	out := make([]rune, 0, len(r))
 	used := 0
 	for _, ch := range r {
@@ -55,16 +54,77 @@ func truncateModal(s string, w int) string {
 		out = append(out, ch)
 		used += cw
 	}
-	return string(out)
+	return out
+}
+
+// truncateModal shortens s to at most w display columns, so a very long
+// filename cannot push the caret past the right edge of the dialog.
+func truncateModal(s string, w int) string {
+	return string(truncateRunes([]rune(s), w))
+}
+
+// clampCaret keeps a caret index inside [0, n], where n is the length of the
+// text in runes.
+func clampCaret(caret, n int) int {
+	if caret < 0 {
+		return 0
+	}
+	if caret > n {
+		return n
+	}
+	return caret
+}
+
+// caretWindow returns the first rune index of the window that keeps the text
+// before the caret within maxHead display columns, so the caret always sits on
+// a column the dialog can show. Short lines return 0 (nothing to scroll).
+func caretWindow(r []rune, caret, maxHead int) int {
+	used := 0
+	for i := caret - 1; i >= 0; i-- {
+		used += lipgloss.Width(string(r[i]))
+		if used > maxHead {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// modalRowTextWidth is how many columns a dialog text row gives to its text and
+// caret: the interior width less the one-column indent and the caret's own
+// column.
+const modalRowTextWidth = modalInnerWidth - 3
+
+// modalTextRow lays out one dialog text row: a one-column indent, the text, and
+// the block caret when withCaret is set. The text is windowed horizontally so
+// the caret stays on screen — text scrolled out at the front is dropped, and
+// what follows the caret is shown as far as the row allows. The result is
+// padded to the interior width so every dialog row lines up on the same
+// columns.
+func modalTextRow(text string, caret int, withCaret bool) string {
+	r := []rune(text)
+	if !withCaret {
+		return padModalRight(modalBodySty.Render(" "+string(truncateRunes(r, modalRowTextWidth))), modalInnerWidth)
+	}
+	caret = clampCaret(caret, len(r))
+	start := caretWindow(r, caret, modalRowTextWidth-1)
+	head := string(r[start:caret])
+	// The caret occupies one column; the rest of the row shows the text after
+	// it, truncated to whatever is left.
+	tail := truncateRunes(r[caret:], modalRowTextWidth-1-lipgloss.Width(head))
+	return padModalRight(
+		modalBodySty.Render(" "+head)+
+			modalCursorSty.Render(modalCursorGlyph)+
+			modalBodySty.Render(string(tail)),
+		modalInnerWidth)
 }
 
 // renderModal draws a modal dialog: a rounded-border box with a title, an
-// optional body line, an optional editable input line with a block caret, and
-// a hint line naming the confirming and cancelling keys.
+// optional body line, an optional editable input line with a block caret at
+// rune index caret, and a hint line naming the confirming and cancelling keys.
 //
 // The result is a plain multi-line block ready to be composited over the
 // canvas with overlayBlock; it carries no absolute positioning of its own.
-func renderModal(title, body, input string, showInput bool, hint string) string {
+func renderModal(title, body, input string, showInput bool, caret int, hint string) string {
 	// modalRow lays text out one column in from the border, padded to the
 	// interior width.
 	modalRow := func(s string, st lipgloss.Style) string {
@@ -81,11 +141,9 @@ func renderModal(title, body, input string, showInput bool, hint string) string 
 	}
 
 	if showInput {
-		// The caret trails the typed text; the row is padded back to the
-		// interior width afterwards so every dialog row still lines up.
-		line := modalBodySty.Render(" "+truncateModal(input, modalInnerWidth-3)) +
-			modalCursorSty.Render(modalCursorGlyph)
-		lines = append(lines, padModalRight(line, modalInnerWidth))
+		// The caret sits at the editing position, not necessarily at the end of
+		// the text; modalTextRow scrolls the row to keep it visible.
+		lines = append(lines, modalTextRow(input, caret, true))
 	}
 
 	lines = append(lines, modalRow(hint, modalHintSty))
@@ -101,72 +159,81 @@ func renderModal(title, body, input string, showInput bool, hint string) string 
 func (m *appModel) modalBlock() string {
 	switch m.promptKind {
 	case "save":
-		return renderModal("Save as", "", m.promptBuf, true, "enter confirm · esc cancel")
+		return renderModal("Save as", "", m.promptBuf, true, m.promptCursor, "arrows move · enter confirm · esc cancel")
 	case "open":
-		return renderModal("Open", "", m.promptBuf, true, "enter confirm · esc cancel")
+		return renderModal("Open", "", m.promptBuf, true, m.promptCursor, "arrows move · enter confirm · esc cancel")
 	case "export":
-		return renderModal("Export as", "", m.promptBuf, true, "enter confirm · esc cancel")
+		return renderModal("Export as", "", m.promptBuf, true, m.promptCursor, "arrows move · enter confirm · esc cancel")
 	}
 	if m.importingMermaid {
-		return renderMermaidModal(m.mermaidLines, m.err)
+		return renderMermaidModal(m.mermaidLines, m.mermaidCursorLine, m.mermaidCursorCol, m.err)
 	}
 	if m.confirmQuit {
-		return renderModal("tdraw", "Unsaved changes — quit?", "", false,
+		return renderModal("tdraw", "Unsaved changes — quit?", "", false, 0,
 			"y or enter: quit · n or esc: keep drawing")
 	}
 	// The create-new-file confirmation for a command-line path that could not
 	// be loaded is the lowest-precedence dialog: filename prompts and the quit
 	// confirmation are answered first.
 	if m.newFilePrompt != "" {
-		return renderModal("tdraw", newFileModalBody(m.newFilePrompt), "", false,
+		return renderModal("tdraw", newFileModalBody(m.newFilePrompt), "", false, 0,
 			"y or enter: create · n: cancel")
 	}
 	return ""
 }
 
 // mermaidModalMaxLines is how many source rows the import dialog shows. A
-// longer source is scrolled so the caret (always on its last line) stays
-// visible, with a row counting the lines hidden above it.
+// longer source is scrolled so the caret's line stays visible, with a row
+// counting the lines hidden above it.
 const mermaidModalMaxLines = 6
 
 // renderMermaidModal draws the Import Mermaid dialog: the mermaid source being
-// composed with a caret on its last line, the error of a failed import when
-// there is one, and the keys that confirm and cancel.
-func renderMermaidModal(lines []string, errMsg string) string {
+// composed with the caret on line caretLine at column caretCol, the error of a
+// failed import when there is one, and the keys that confirm and cancel.
+func renderMermaidModal(lines []string, caretLine, caretCol int, errMsg string) string {
 	if len(lines) == 0 {
 		lines = []string{""}
 	}
-	shown := lines
-	hidden := 0
-	if len(lines) > mermaidModalMaxLines {
-		shown = lines[len(lines)-mermaidModalMaxLines:]
-		hidden = len(lines) - len(shown)
+	caretLine = clampCaret(caretLine, len(lines)-1)
+
+	// Show the mermaidModalMaxLines rows around the caret: the caret's own line
+	// is always one of them, so an arrow key never moves the caret off screen.
+	first := 0
+	if caretLine >= mermaidModalMaxLines {
+		first = caretLine - mermaidModalMaxLines + 1
 	}
+	last := first + mermaidModalMaxLines
+	if last > len(lines) {
+		last = len(lines)
+		first = last - mermaidModalMaxLines
+		if first < 0 {
+			first = 0
+		}
+	}
+	shown := lines[first:last]
 
 	rows := []string{modalTitleSty.Render(padModalRight(" Import Mermaid", modalInnerWidth))}
 	rows = append(rows,
 		modalBodySty.Render(padModalRight(" path to a .mmd file, or paste mermaid source", modalInnerWidth)),
 		modalBodySty.Render(padModalRight("", modalInnerWidth)),
 	)
-	if hidden > 0 {
+	if first > 0 {
 		rows = append(rows, modalHintSty.Render(padModalRight(
-			fmt.Sprintf(" ↑ %d more lines", hidden), modalInnerWidth)))
+			fmt.Sprintf(" ↑ %d more lines", first), modalInnerWidth)))
 	}
 	for i, l := range shown {
-		text := modalBodySty.Render(" " + truncateModal(l, modalInnerWidth-3))
-		if i == len(shown)-1 {
-			// The caret trails the last typed character; the row is padded back
-			// to the interior width so every dialog row still lines up.
-			text += modalCursorSty.Render(modalCursorGlyph)
-		}
-		rows = append(rows, padModalRight(text, modalInnerWidth))
+		rows = append(rows, modalTextRow(l, caretCol, first+i == caretLine))
+	}
+	if last < len(lines) {
+		rows = append(rows, modalHintSty.Render(padModalRight(
+			fmt.Sprintf(" ↓ %d more lines", len(lines)-last), modalInnerWidth)))
 	}
 	if errMsg != "" {
 		rows = append(rows, errStyle.Render(padModalRight(
 			" "+truncateModal(errMsg, modalInnerWidth-2), modalInnerWidth)))
 	}
 	rows = append(rows, modalHintSty.Render(padModalRight(
-		" enter import · ctrl+j newline · esc cancel", modalInnerWidth)))
+		" arrows move · enter import · ctrl+j newline · esc cancel", modalInnerWidth)))
 
 	return modalStyle.Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 }

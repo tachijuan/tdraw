@@ -57,6 +57,87 @@ func TestAppAltClickSelectsMultipleThenGroups(t *testing.T) {
 	}
 }
 
+// sendMouseShift sends a mouse event carrying the Shift modifier. Terminals
+// using SGR mouse reporting report Shift+click through tea.MouseMsg.Shift,
+// which the select tool uses to toggle shapes in and out of the selection.
+func sendMouseShift(t *testing.T, m *appModel, action tea.MouseAction, x, y int) *appModel {
+	t.Helper()
+	next, _ := m.Update(tea.MouseMsg{
+		Action: action,
+		Button: tea.MouseButtonLeft,
+		X:      x,
+		Y:      y,
+		Shift:  true,
+	})
+	got, ok := next.(*appModel)
+	if !ok {
+		t.Fatalf("Update returned %T", next)
+	}
+	return got
+}
+
+// TestAppShiftClickToggleAndGroupOps verifies the full shift-click flow end to
+// end: a plain click selects one shape, Shift+click adds another, Shift+click
+// on it again removes it, dragging a selected shape moves the whole
+// selection, and Shift+G groups everything together.
+func TestAppShiftClickToggleAndGroupOps(t *testing.T) {
+	m := newApp(t)
+
+	a := drawRectAt(t, m, 2, 2, 8, 6) // interior around screen (5,4)
+	drawRectAt(t, m, 14, 2, 20, 6)    // interior around screen (17,4)
+	m = sendKey(t, m, "v")
+
+	// Clear the auto-selection left behind by drawing.
+	m = sendKey(t, m, "escape")
+
+	// A plain click selects a.
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 5, 4)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 5, 4)
+	if ids := m.sel.SelectedIDs(); len(ids) != 1 || ids[0] != a.ID {
+		t.Fatalf("after plain click: selected %v, want [%s]", ids, a.ID)
+	}
+
+	// Shift+click adds b without disturbing a.
+	m = sendMouseShift(t, m, tea.MouseActionPress, 17, 4)
+	m = sendMouseShift(t, m, tea.MouseActionRelease, 17, 4)
+	if ids := m.sel.SelectedIDs(); len(ids) != 2 {
+		t.Fatalf("after shift+click: selected %d shapes (%v), want 2", len(ids), ids)
+	}
+
+	// Shift+click on the selected a removes it again, keeping b.
+	m = sendMouseShift(t, m, tea.MouseActionPress, 5, 4)
+	m = sendMouseShift(t, m, tea.MouseActionRelease, 5, 4)
+	if ids := m.sel.SelectedIDs(); len(ids) != 1 || ids[0] != m.doc.Shapes[1].ID {
+		t.Fatalf("after second shift+click: selected %v, want [%s]", ids, m.doc.Shapes[1].ID)
+	}
+
+	// Shift+click on a again re-adds it: both selected.
+	m = sendMouseShift(t, m, tea.MouseActionPress, 5, 4)
+	m = sendMouseShift(t, m, tea.MouseActionRelease, 5, 4)
+	if ids := m.sel.SelectedIDs(); len(ids) != 2 {
+		t.Fatalf("after re-adding: selected %d shapes (%v), want 2", len(ids), ids)
+	}
+
+	// Dragging selected shape b moves both shapes together.
+	aY := m.doc.GetShape(a.ID).Y
+	bY := m.doc.GetShape(m.doc.Shapes[1].ID).Y
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 17, 4)
+	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, 17, 6)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 17, 6)
+	if got := m.doc.GetShape(a.ID).Y; got != aY+2 {
+		t.Errorf("a at y=%d, want %d (dragging one selected shape moves all)", got, aY+2)
+	}
+	if got := m.doc.GetShape(m.doc.Shapes[1].ID).Y; got != bY+2 {
+		t.Errorf("b at y=%d, want %d", got, bY+2)
+	}
+
+	// Shift+G groups the whole selection.
+	m = sendKey(t, m, "shift+g")
+	if len(m.doc.Groups) != 1 {
+		t.Fatalf("groups = %d, want 1 after shift+g", len(m.doc.Groups))
+	}
+}
+
 // TestAppConnectorCornerDragCreatesSingleWaypoint verifies a multi-step drag of
 // a connector's line creates exactly ONE waypoint (Visio-style corner dragging)
 // rather than a waypoint per motion event.

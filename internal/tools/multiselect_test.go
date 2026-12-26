@@ -55,6 +55,57 @@ func TestAltClickDoesNotDrag(t *testing.T) {
 	}
 }
 
+// TestShiftClickTogglesSelection verifies the Shift modifier — what terminals
+// with SGR mouse reporting send for Shift+click — toggles a shape in and out
+// of the selection: clicking an unselected shape adds it, clicking a selected
+// shape removes it, and the rest of the selection is untouched.
+func TestShiftClickTogglesSelection(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+
+	a := addRect(doc, 0, 0, 5, 4)
+	b := addRect(doc, 8, 0, 5, 4)
+
+	// A plain click selects a.
+	st.HandleMouse(MouseEvent{Type: MousePress, X: 2, Y: 2, Button: 0}, doc)
+	if ids := st.SelectedIDs(); len(ids) != 1 || ids[0] != a.ID {
+		t.Fatalf("after plain click: selected %v, want [%s]", ids, a.ID)
+	}
+
+	// Shift+click on b adds it, keeping a.
+	st.HandleMouse(MouseEvent{Type: MousePress, X: 10, Y: 2, Button: 0, Shift: true}, doc)
+	ids := st.SelectedIDs()
+	if len(ids) != 2 || ids[0] != a.ID || ids[1] != b.ID {
+		t.Fatalf("after shift+click: selected %v, want [%s %s]", ids, a.ID, b.ID)
+	}
+
+	// Shift+click on the already-selected a removes it, keeping b.
+	st.HandleMouse(MouseEvent{Type: MousePress, X: 2, Y: 2, Button: 0, Shift: true}, doc)
+	ids = st.SelectedIDs()
+	if len(ids) != 1 || ids[0] != b.ID {
+		t.Fatalf("after second shift+click: selected %v, want [%s]", ids, b.ID)
+	}
+}
+
+// TestShiftClickDoesNotDrag verifies the shift-modified click only changes the
+// selection: it must not also start a move drag.
+func TestShiftClickDoesNotDrag(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	a := addRect(doc, 0, 0, 5, 4)
+
+	st.HandleMouse(MouseEvent{Type: MousePress, X: 2, Y: 2, Button: 0, Shift: true}, doc)
+	if st.IsDragging() {
+		t.Error("shift+click should not start a drag")
+	}
+	st.HandleMouse(MouseEvent{Type: MouseMove, X: 6, Y: 6}, doc)
+	if got := doc.GetShape(a.ID); got.X != 0 || got.Y != 0 {
+		t.Errorf("shape moved to (%d,%d), want (0,0)", got.X, got.Y)
+	}
+}
+
 // TestDragSelectUsesBoundsIntersection verifies the marquee selects shapes it
 // merely clips, not only shapes whose center it contains.
 func TestDragSelectUsesBoundsIntersection(t *testing.T) {
