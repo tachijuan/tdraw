@@ -73,9 +73,7 @@ func (m *appModel) mermaidInsert(text string) {
 // mermaidSplitLine breaks the current source line at the caret (the end) and
 // starts a new one.
 func (m *appModel) mermaidSplitLine() {
-	last := m.mermaidLines[len(m.mermaidLines)-1]
-	m.mermaidLines[len(m.mermaidLines)-1] = ""
-	m.mermaidLines = append(m.mermaidLines, last)
+	m.mermaidLines = append(m.mermaidLines, "")
 }
 
 // mermaidBackspace deletes the character before the caret, joining two source

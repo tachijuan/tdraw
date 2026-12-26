@@ -14,6 +14,7 @@ import (
 	"github.com/juan/tdraw/internal/connector"
 	"github.com/juan/tdraw/internal/fileio"
 	"github.com/juan/tdraw/internal/history"
+	"github.com/juan/tdraw/internal/mermaid"
 	"github.com/juan/tdraw/internal/model"
 	"github.com/juan/tdraw/internal/render"
 	"github.com/juan/tdraw/internal/tools"
@@ -248,6 +249,12 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 		return m.handlePromptKey(key)
 	}
 
+	// The mermaid import dialog is modal: while it is open, every key goes to
+	// its handler (typing, ctrl+j for newline, enter to import, esc to cancel).
+	if m.importingMermaid {
+		return m.handleMermaidKey(key)
+	}
+
 	// The help dialog is modal for the keys that close it: 'q' must not quit
 	// behind it and Esc must not fall through to the tool underneath. It sits
 	// behind the prompt above so a prompt opened over the dialog keeps every
@@ -318,6 +325,11 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 			m.err = ""
 			return m, nil
 		}
+	case "i":
+		m.importingMermaid = true
+		m.mermaidLines = []string{""}
+		m.err = ""
+		return m, nil
 	case "?":
 		m.help.Toggle()
 		m.err = ""
@@ -1514,21 +1526,50 @@ func parseArgs(args []string) (path string, usage bool, err error) {
 // Filename is set so ctrl+s saves back to it without prompting); a missing or
 // unreadable file arms the create-new-file confirmation instead of failing at
 // startup.
+//
+// Mermaid files (.mmd, .mermaid) are parsed with the mermaid parser rather than
+// loaded as .tdraw JSON; the diagram becomes the initial document content.
 func openStartupFile(m *appModel, path string) {
+	// Try .tdraw JSON first (the native format).
 	doc, err := fileio.Load(path)
-	if err != nil || doc == nil {
+	if err == nil && doc != nil {
+		doc.Dirty = false
+		if doc.Filename == "" {
+			doc.Filename = path
+		}
+		m.doc = doc
+		m.cv = canvas.NewCanvas(doc, doc.Width, doc.Height)
+		// Old undo snapshots hold pointers to the replaced document; drop the
+		// stacks, exactly like opening a file from the open prompt.
+		m.history.Clear()
+		return
+	}
+
+	// If that failed, try mermaid (the file may be .mmd or .mermaid, or the
+	// JSON load may have failed on a mermaid file with no extension).
+	data, readErr := os.ReadFile(path)
+	if readErr != nil {
+		// The file truly does not exist or cannot be read; arm the new-file
+		// confirmation.
 		m.newFilePrompt = path
 		return
 	}
-	doc.Dirty = false
-	if doc.Filename == "" {
-		doc.Filename = path
+
+	imported, parseErr := mermaid.Parse(string(data))
+	if parseErr != nil || len(imported.Shapes) == 0 {
+		// Not valid mermaid either; arm the new-file prompt.
+		m.newFilePrompt = path
+		return
 	}
-	m.doc = doc
-	m.cv = canvas.NewCanvas(doc, doc.Width, doc.Height)
-	// Old undo snapshots hold pointers to the replaced document; drop the
-	// stacks, exactly like opening a file from the open prompt.
+
+	// Mermaid parsed successfully: adopt the source path as the document's
+	// filename (so ctrl+s saves it) and load the parsed diagram.
+	imported.Filename = path
+	imported.Dirty = false
+	m.doc = imported
+	m.cv = canvas.NewCanvas(imported, imported.Width, imported.Height)
 	m.history.Clear()
+	m.err = fmt.Sprintf("Imported mermaid from %s (%d shapes, %d connectors)", path, len(imported.Shapes), len(imported.Connectors))
 }
 
 func main() {

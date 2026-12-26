@@ -1,0 +1,7 @@
+flowchart TD
+  Start[Start Process] --> Check{Is Valid?}
+  Check -->|Yes| Process[Process Data]
+  Check -->|No| Error[Show Error]
+  Process --> Save[(Save to DB)]
+  Save --> End((Complete))
+  Error --> Start

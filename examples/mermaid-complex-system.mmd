@@ -1,0 +1,51 @@
+flowchart TB
+  User((User)) --> LB[Load Balancer]
+
+  LB --> WebApp1[Web Server 1]
+  LB --> WebApp2[Web Server 2]
+  LB --> WebApp3[Web Server 3]
+
+  WebApp1 --> Gateway[API Gateway]
+  WebApp2 --> Gateway
+  WebApp3 --> Gateway
+
+  Gateway --> Auth[[Auth Service]]
+  Gateway --> RateLimiter{{Rate Limiter}}
+
+  RateLimiter --> Check{Under Limit?}
+  Check -->|No| Throttle[429 Too Many Requests]
+  Check -->|Yes| Auth
+
+  Auth -->|Valid| ServiceMesh[Service Mesh]
+  Auth -->|Invalid| Unauthorized[401 Unauthorized]
+
+  ServiceMesh --> OrderService[Order Service]
+  ServiceMesh --> UserService[User Service]
+  ServiceMesh --> InventoryService[Inventory Service]
+
+  OrderService --> OrderDB[(Order DB)]
+  UserService --> UserDB[(User DB)]
+  InventoryService --> InventoryDB[(Inventory DB)]
+
+  OrderService --> MessageQueue[/Message Queue\]
+  MessageQueue --> NotificationService[Notification Service]
+  NotificationService --> Email[(Email)]
+  NotificationService --> SMS[(SMS)]
+
+  InventoryService --> Cache{{Redis Cache}}
+  Cache <--> InventoryDB
+
+  OrderDB --> Backup[(Daily Backup)]
+  UserDB --> Backup
+  InventoryDB --> Backup
+
+  OrderService -.->|events| EventLog[(Event Log)]
+  UserService -.->|events| EventLog
+  InventoryService -.->|events| EventLog
+
+  EventLog --> Analytics[Analytics Engine]
+  Analytics --> Dashboard[/Admin Dashboard\]
+
+  Throttle --> End((Response))
+  Unauthorized --> End
+  Backup ==> End

@@ -1,0 +1,29 @@
+flowchart TD
+  Start((Request)) --> Auth{Authenticated?}
+  Auth -->|No| Login[Login Page]
+  Login --> Auth
+  Auth -->|Yes| Router[Route Request]
+
+  Router --> API[/API Endpoint\]
+  Router --> Web[/Web Interface\]
+
+  API --> Validate[[Validate Input]]
+  Web --> Validate
+
+  Validate --> Check{Valid?}
+  Check -->|No| Error[Return 400]
+  Check -->|Yes| Process[Business Logic]
+
+  Process --> Cache{{Cache Layer}}
+  Cache --> DB[(Database)]
+  DB --> Response[Build Response]
+  Response --> Log[(Audit Log)]
+  Log --> End((Response Sent))
+
+  Error --> Log
+
+  Process -.->|async| Notify[Send Notification]
+  Notify -.-> End
+
+  Cache <--> DB
+  API <==> Web

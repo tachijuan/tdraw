@@ -1,0 +1,8 @@
+flowchart LR
+  Input[/User Input\] --> Validate[[Validation Logic]]
+  Validate --> Decision{Valid?}
+  Decision -->|Yes| Store[(Database)]
+  Decision -->|No| Transform{{Transform Data}}
+  Transform --> Validate
+  Store --> Output>Result Flag]
+  Output --> End((Done))
