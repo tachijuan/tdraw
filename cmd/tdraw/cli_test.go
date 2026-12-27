@@ -25,17 +25,20 @@ func newAppWithFile(t *testing.T, path string) *appModel {
 
 func TestParseArgs(t *testing.T) {
 	tests := []struct {
-		name  string
-		args  []string
-		path  string
-		usage bool
-		isErr bool
+		name        string
+		args        []string
+		path        string
+		usage       bool
+		versionFlag bool
+		isErr       bool
 	}{
 		{name: "no arguments", args: nil, path: ""},
 		{name: "one path", args: []string{"saved.tdraw"}, path: "saved.tdraw"},
 		{name: "absolute path", args: []string{"/tmp/work.tdraw"}, path: "/tmp/work.tdraw"},
 		{name: "help long", args: []string{"--help"}, usage: true},
 		{name: "help short", args: []string{"-h"}, usage: true},
+		{name: "version long", args: []string{"--version"}, versionFlag: true},
+		{name: "version short", args: []string{"-v"}, versionFlag: true},
 		{name: "too many", args: []string{"a.tdraw", "b.tdraw"}, isErr: true},
 		{name: "too many with help first", args: []string{"--help", "a.tdraw"}, usage: true},
 		{name: "unknown flag", args: []string{"--bogus"}, isErr: true},
@@ -44,9 +47,12 @@ func TestParseArgs(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			path, usage, err := parseArgs(tc.args)
+			path, usage, versionFlag, err := parseArgs(tc.args)
 			if usage != tc.usage {
 				t.Errorf("usage = %v, want %v (err %v)", usage, tc.usage, err)
+			}
+			if versionFlag != tc.versionFlag {
+				t.Errorf("versionFlag = %v, want %v (err %v)", versionFlag, tc.versionFlag, err)
 			}
 			if path != tc.path {
 				t.Errorf("path = %q, want %q", path, tc.path)

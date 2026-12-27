@@ -337,8 +337,9 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Esc leaves any tool mode: the active tool first sees the key (so an
 	// in-progress drag cancels), then the select tool takes over. The select
-	// tool's own Esc handling (clearing the selection) is untouched.
-	if key == "esc" || key == "escape" {
+	// tool's own Esc handling (clearing the selection) is untouched. When the
+	// quit confirmation is armed, Esc answers the modal instead (see below).
+	if (key == "esc" || key == "escape") && !m.confirmQuit {
 		if active := m.tm.Active(); active != nil && active.Key() != m.sel.Key() {
 			active.HandleKey(key, m.doc)
 			m.tm.SetActive(m.sel.Key(), m.doc)
@@ -365,7 +366,7 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.quitting = true
 			return m, tea.Quit
 		}
-	case "n", "escape":
+	case "n", "esc", "escape":
 		if m.confirmQuit {
 			m.confirmQuit = false
 			m.err = ""
@@ -1494,7 +1495,9 @@ func (m *appModel) paintConnectorPreview(buf *render.CellBuffer) {
 
 // paintConnectorSelection highlights the selected connector: its whole path is
 // redrawn in the selection colour, its endpoints and waypoints get grabbable
-// markers, and an endpoint drag shows where it would re-attach.
+// markers (an endpoint that carries an arrow head is marked by that head, so
+// the arrow state stays visible), and an endpoint drag shows where it would
+// re-attach.
 func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *model.Document) {
 	conn := m.sel.GetConnector(m.doc)
 	if conn == nil {
@@ -1518,22 +1521,32 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 			m.renderer.RenderConnectorPath(buf, screen, conn.Style, false, false, render.ColorSelected)
 		}
 	}
-	marker := 'o'
-	if model.ASCIIOnly() {
-		marker = 'o'
-	}
-	// Endpoint markers: grabbable to re-attach.
+	// Endpoint markers: grabbable to re-attach. Where the connector carries an
+	// arrow head, the head itself is drawn over the marker instead of being
+	// covered by it — otherwise cycling the arrows with 'a' would leave the
+	// selected connector looking exactly the same, and the arrow state would
+	// only be visible after deselecting.
 	for _, ref := range []struct {
 		shapeID string
 		point   int
+		atStart bool
+		arrow   bool
 	}{
-		{conn.FromShape, conn.FromPoint},
-		{conn.ToShape, conn.ToPoint},
+		{conn.FromShape, conn.FromPoint, true, conn.ArrowStart},
+		{conn.ToShape, conn.ToPoint, false, conn.ArrowEnd},
 	} {
-		if s := shifted.GetShape(ref.shapeID); s != nil {
-			x, y := s.ConnectionPointWorldPos(ref.point)
-			buf.Set(x, y, render.Cell{Rune: marker, FGColor: render.ColorSelected})
+		s := shifted.GetShape(ref.shapeID)
+		if s == nil {
+			continue
 		}
+		x, y := s.ConnectionPointWorldPos(ref.point)
+		mark := 'o'
+		if ref.arrow {
+			if head := render.ArrowHeadRune(path, ref.atStart); head != 0 {
+				mark = head
+			}
+		}
+		buf.Set(x, y, render.Cell{Rune: mark, FGColor: render.ColorSelected})
 	}
 	// Waypoint markers: drag to re-route.
 	for _, wp := range conn.Waypoints {
@@ -1735,38 +1748,60 @@ func (m *appModel) statusBar(cw int) string {
 	return statusStyle.Render(line)
 }
 
-// usageText is the one-line usage message printed for --help and for a bad
-// command line.
-const usageText = "usage: tdraw [file.tdraw]\n"
+// version is the current release. It is shown by --version and by the help
+// overlay (which reads it from the app model).
+const version = "0.2.0"
+
+// usageText is the usage message printed for --help and for a bad command line.
+const usageText = `tdraw ` + version + ` — ASCII drawing TUI
+
+usage:
+  tdraw [file]           start with a new or existing drawing
+  tdraw --help, -h       show this help
+  tdraw --version, -v    print version and exit
+
+file formats:
+  .tdraw                 native format (shapes, connectors, groups)
+  .mmd, .mermaid         mermaid diagram (flowchart, sequence, architecture)
+
+examples:
+  tdraw                        start a new empty drawing
+  tdraw mywork.tdraw           load an existing drawing
+  tdraw diagram.mmd            import a mermaid diagram
+
+`
 
 // parseArgs interprets tdraw's command-line arguments (os.Args[1:]):
 //
 //   - no positional argument: path is "" and the app starts with an empty
 //     document;
 //   - --help or -h: usage is true (print usageText to stdout, exit 0);
+//   - --version or -v: version is true (print version to stdout, exit 0);
 //   - exactly one positional argument: path is that file;
 //   - more than one positional argument, or an unknown flag: err is set
 //     (print it plus usageText to stderr, exit 1).
-func parseArgs(args []string) (path string, usage bool, err error) {
+func parseArgs(args []string) (path string, usage bool, versionFlag bool, err error) {
 	for _, a := range args {
 		switch a {
 		case "--help", "-h":
-			return "", true, nil
+			return "", true, false, nil
+		case "--version", "-v":
+			return "", false, true, nil
 		case "-":
 			// A bare dash is a positional argument, not a flag.
 		default:
 			if strings.HasPrefix(a, "-") {
-				return "", false, fmt.Errorf("tdraw: unknown flag %q", a)
+				return "", false, false, fmt.Errorf("tdraw: unknown flag %q", a)
 			}
 		}
 		if a != "-" {
 			if path != "" {
-				return "", false, fmt.Errorf("tdraw: too many arguments")
+				return "", false, false, fmt.Errorf("tdraw: too many arguments")
 			}
 			path = a
 		}
 	}
-	return path, false, nil
+	return path, false, false, nil
 }
 
 // openStartupFile applies a command-line file argument to a freshly built
@@ -1821,9 +1856,13 @@ func openStartupFile(m *appModel, path string) {
 }
 
 func main() {
-	path, usage, err := parseArgs(os.Args[1:])
+	path, usage, versionFlag, err := parseArgs(os.Args[1:])
 	if usage {
 		fmt.Print(usageText)
+		return
+	}
+	if versionFlag {
+		fmt.Printf("tdraw %s\n", version)
 		return
 	}
 	if err != nil {

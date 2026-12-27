@@ -323,7 +323,7 @@ func TestAppHelpOverlaysCanvas(t *testing.T) {
 
 	// The help title must appear above the status bar (within the canvas).
 	statusIdx := strings.LastIndex(view, "Select |")
-	helpIdx := strings.Index(view, "tdraw help")
+	helpIdx := strings.Index(view, "tdraw "+version+" help")
 	if helpIdx < 0 {
 		t.Fatal("help title missing from view")
 	}
@@ -336,6 +336,8 @@ func TestAppHelpOverlaysCanvas(t *testing.T) {
 // TestAppConnectorArrowKeyCyclesArrows verifies the 'a' key in select mode
 // cycles the arrow heads of the selected connector.
 func TestAppConnectorArrowKeyCyclesArrows(t *testing.T) {
+	model.SetASCIIOnly(false)
+	defer model.SetASCIIOnly(false)
 	m := newApp(t)
 	drawRectAt(t, m, 2, 3, 8, 8)
 	drawRectAt(t, m, 20, 3, 26, 8)
@@ -361,15 +363,50 @@ func TestAppConnectorArrowKeyCyclesArrows(t *testing.T) {
 		t.Fatalf("fresh connector arrows = (%v,%v), want end-only", c.ArrowStart, c.ArrowEnd)
 	}
 
-	// 'a' must cycle the arrows of the selected connector.
-	m = sendKey(t, m, "a")
-	c = m.doc.GetConnector(connID)
-	if !c.ArrowStart || !c.ArrowEnd {
-		t.Errorf("after 'a': arrows = (%v,%v), want both ends", c.ArrowStart, c.ArrowEnd)
+	// 'a' must cycle the arrows of the selected connector through all four
+	// states, and the arrow head must be visible on the selected connector at
+	// every step where an arrow is enabled.
+	want := [][2]bool{
+		{true, false},  // start-only
+		{true, true},   // both
+		{false, false}, // none
+		{false, true},  // end-only
 	}
-	m = sendKey(t, m, "a")
-	c = m.doc.GetConnector(connID)
-	if c.ArrowStart || c.ArrowEnd {
-		t.Errorf("after second 'a': arrows = (%v,%v), want none", c.ArrowStart, c.ArrowEnd)
+	for i, w := range want {
+		m = sendKey(t, m, "a")
+		c = m.doc.GetConnector(connID)
+		if c.ArrowStart != w[0] || c.ArrowEnd != w[1] {
+			t.Errorf("after 'a' #%d: arrows = (%v,%v), want (%v,%v)", i+1, c.ArrowStart, c.ArrowEnd, w[0], w[1])
+		}
+		if got := arrowHeadCells(m); got != countArrows(c.ArrowStart, c.ArrowEnd) {
+			t.Errorf("after 'a' #%d: %d arrow head cells on screen, want %d", i+1, got, countArrows(c.ArrowStart, c.ArrowEnd))
+		}
 	}
+}
+
+// countArrows returns how many arrow head cells a connector with the given
+// flags should contribute at its two endpoints.
+func countArrows(start, end bool) int {
+	n := 0
+	if start {
+		n++
+	}
+	if end {
+		n++
+	}
+	return n
+}
+
+// arrowHeadCells counts the arrow head glyphs drawn in m's rendered view. Only
+// the Unicode heads are counted, which keeps the tool bar's own letters (not
+// least "v") out of the tally.
+func arrowHeadCells(m *appModel) int {
+	n := 0
+	for _, r := range m.View() {
+		switch r {
+		case '▶', '◀', '▼', '▲':
+			n++
+		}
+	}
+	return n
 }

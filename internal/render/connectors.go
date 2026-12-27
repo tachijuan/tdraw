@@ -254,20 +254,52 @@ func sign(v int) int {
 
 // drawArrowHead replaces the cell at p with an arrowhead pointing along d.
 func (r *Renderer) drawArrowHead(buf *CellBuffer, p, d connector.Pt, fg string) {
-	var dir connector.Dir
-	switch {
-	case d.X > 0:
-		dir = connector.DirRight
-	case d.X < 0:
-		dir = connector.DirLeft
-	case d.Y > 0:
-		dir = connector.DirDown
-	case d.Y < 0:
-		dir = connector.DirUp
-	default:
+	dir, ok := dirOf(d)
+	if !ok {
 		return
 	}
 	buf.Set(p.X, p.Y, Cell{Rune: arrowHead(dir), FGColor: fg})
+}
+
+// dirOf returns the direction a delta points in, and false when it is zero in
+// both axes (which has no direction to draw).
+func dirOf(d connector.Pt) (connector.Dir, bool) {
+	switch {
+	case d.X > 0:
+		return connector.DirRight, true
+	case d.X < 0:
+		return connector.DirLeft, true
+	case d.Y > 0:
+		return connector.DirDown, true
+	case d.Y < 0:
+		return connector.DirUp, true
+	default:
+		return 0, false
+	}
+}
+
+// ArrowHeadRune returns the arrowhead glyph for one end of a route: the head at
+// the start points back out of the line, the head at the end points along the
+// way the connector travels. It returns 0 when the route is shorter than two
+// cells or its end has no direction, so callers can fall back to their own
+// marker. Callers use it to draw an arrow over a handle glyph, which keeps the
+// arrow state of a connector visible where its endpoints are marked.
+func ArrowHeadRune(path []connector.Pt, atStart bool) rune {
+	if len(path) < 2 {
+		return 0
+	}
+	var d connector.Pt
+	if atStart {
+		d = connector.Pt{X: path[0].X - path[1].X, Y: path[0].Y - path[1].Y}
+	} else {
+		last := len(path) - 1
+		d = connector.Pt{X: path[last].X - path[last-1].X, Y: path[last].Y - path[last-1].Y}
+	}
+	dir, ok := dirOf(d)
+	if !ok {
+		return 0
+	}
+	return arrowHead(dir)
 }
 
 // keepCell reports whether the i-th cell of a line ending at cell "last" is

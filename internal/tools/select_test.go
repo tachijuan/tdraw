@@ -443,22 +443,22 @@ func connectorDoc(t *testing.T) (*model.Document, *SelectTool, *model.Connector)
 
 func TestSelectToolArrowCycleKey(t *testing.T) {
 	doc, st, c := connectorDoc(t)
-	// A fresh connector carries a single end arrow; 'a' must cycle it through
-	// both-ends → none → end-only and back.
+	// A fresh connector carries a single end arrow; 'a' must walk the whole
+	// cycle end-only → start-only → both → none → end-only.
 	if !c.ArrowEnd || c.ArrowStart {
 		t.Fatalf("fresh connector arrows = (%v,%v), want end-only", c.ArrowStart, c.ArrowEnd)
 	}
-	st.HandleKey("a", doc)
-	if !c.ArrowStart || !c.ArrowEnd {
-		t.Errorf("after first 'a': arrows = (%v,%v), want both", c.ArrowStart, c.ArrowEnd)
+	want := [][2]bool{
+		{true, false},  // start-only
+		{true, true},   // both
+		{false, false}, // none
+		{false, true},  // end-only, back where it started
 	}
-	st.HandleKey("a", doc)
-	if c.ArrowStart || c.ArrowEnd {
-		t.Errorf("after second 'a': arrows = (%v,%v), want none", c.ArrowStart, c.ArrowEnd)
-	}
-	st.HandleKey("a", doc)
-	if c.ArrowStart || !c.ArrowEnd {
-		t.Errorf("after third 'a': arrows = (%v,%v), want end-only", c.ArrowStart, c.ArrowEnd)
+	for i, w := range want {
+		st.HandleKey("a", doc)
+		if c.ArrowStart != w[0] || c.ArrowEnd != w[1] {
+			t.Errorf("after 'a' #%d: arrows = (%v,%v), want (%v,%v)", i+1, c.ArrowStart, c.ArrowEnd, w[0], w[1])
+		}
 	}
 	if !doc.Dirty {
 		t.Error("'a' should mark the document dirty")

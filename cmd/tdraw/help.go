@@ -150,7 +150,7 @@ func (h *HelpOverlay) Render() string {
 		col.Render(strings.TrimRight(right, "\n")),
 	)
 
-	title := helpTitle.Render(" tdraw help - press ? or esc to close ")
+	title := helpTitle.Render(fmt.Sprintf(" tdraw %s help - press ? or esc to close ", version))
 	pad := 3*helpColWidth + 4 - lipgloss.Width(title)
 	if pad > 0 {
 		title += strings.Repeat(" ", pad)

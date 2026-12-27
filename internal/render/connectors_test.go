@@ -72,6 +72,37 @@ func TestRenderConnectorNoArrows(t *testing.T) {
 	}
 }
 
+// TestArrowHeadRune checks that the arrow glyph for each end of a route points
+// the right way: out of the line at the start, along it at the end. The select
+// tool draws these over its endpoint handles, so a wrong direction or a
+// non-zero answer for a degenerate route would mislabel the handle.
+func TestArrowHeadRune(t *testing.T) {
+	horizontal := []connector.Pt{{X: 2, Y: 5}, {X: 9, Y: 5}}
+	if got := ArrowHeadRune(horizontal, true); got != '◀' {
+		t.Errorf("start of a rightward route = %q, want ◀", got)
+	}
+	if got := ArrowHeadRune(horizontal, false); got != '▶' {
+		t.Errorf("end of a rightward route = %q, want ▶", got)
+	}
+	vertical := []connector.Pt{{X: 1, Y: 2}, {X: 1, Y: 8}}
+	if got := ArrowHeadRune(vertical, true); got != '▲' {
+		t.Errorf("start of a downward route = %q, want ▲", got)
+	}
+	if got := ArrowHeadRune(vertical, false); got != '▼' {
+		t.Errorf("end of a downward route = %q, want ▼", got)
+	}
+	if got := ArrowHeadRune(nil, true); got != 0 {
+		t.Errorf("empty route = %q, want 0", got)
+	}
+	if got := ArrowHeadRune([]connector.Pt{{X: 4, Y: 4}}, false); got != 0 {
+		t.Errorf("single-cell route = %q, want 0", got)
+	}
+	// A route whose two ends coincide has no direction to draw.
+	if got := ArrowHeadRune([]connector.Pt{{X: 4, Y: 4}, {X: 4, Y: 4}}, true); got != 0 {
+		t.Errorf("zero-length route = %q, want 0", got)
+	}
+}
+
 func TestRenderConnectorVerticalArrow(t *testing.T) {
 	doc := model.NewDocument()
 	a := model.NewShape(model.ShapeRect, 0, 0, 3, 3)

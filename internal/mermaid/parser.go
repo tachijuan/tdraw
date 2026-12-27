@@ -45,9 +45,7 @@ package mermaid
 
 import (
 	"fmt"
-	"math"
 	"regexp"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -92,12 +90,14 @@ const (
 	minCircleW, minCirH  = 15, 10 // circle
 )
 
-// Layout spacing, in cells.
+// Layout spacing, in cells. The values are mermaid's compact cell profile; the
+// flowchart engine in celllayout.go uses the named constants there, and these
+// are kept for the sequence and architecture layouts.
 const (
-	marginX  = 6
-	marginY  = 3
-	layerGap = 5
-	nodeGap  = 8
+	marginX  = cellMargin
+	marginY  = cellMargin
+	layerGap = cellRankSep
+	nodeGap  = cellNodeSep
 )
 
 // shapeSpec is the tdraw rendering of one mermaid node shape.
@@ -692,219 +692,114 @@ func skipSpace(s string, i int) int {
 	return i
 }
 
-// primaryExtent returns the size of s along the layout's main axis.
-func (d Direction) primaryExtent(s *model.Shape) int {
-	if d == DirLeftRight || d == DirRightLeft {
-		return s.Width
-	}
-	return s.Height
-}
-
-// crossExtent returns the size of s along the layout's secondary axis.
-func (d Direction) crossExtent(s *model.Shape) int {
-	if d == DirLeftRight || d == DirRightLeft {
-		return s.Height
-	}
-	return s.Width
-}
-
-// primaryNegated reports whether the main axis runs against the coordinate.
-func (d Direction) primaryNegated() bool {
-	return d == DirBottomUp || d == DirRightLeft
-}
-
-// layers groups node indices by depth, so every edge points from a lower
-// layer to a higher one. Depth is the longest path from a root, computed with
-// Kahn's algorithm; nodes caught in a cycle are placed by best effort.
-func (p *parser) layers() [][]int {
-	n := len(p.nodes)
-	indeg := make([]int, n)
-	preds := make([][]int, n)
-	succs := make([][]int, n)
-	for _, e := range p.edges {
-		if e.from == e.to {
-			continue
-		}
-		succs[e.from] = append(succs[e.from], e.to)
-		preds[e.to] = append(preds[e.to], e.from)
-		indeg[e.to]++
-	}
-	depth := make([]int, n)
-	settled := make([]bool, n)
-	queue := make([]int, 0, n)
-	for i := 0; i < n; i++ {
-		if indeg[i] == 0 {
-			queue = append(queue, i)
-		}
-	}
-	for len(queue) > 0 {
-		u := queue[0]
-		queue = queue[1:]
-		settled[u] = true
-		for _, v := range succs[u] {
-			if depth[v] < depth[u]+1 {
-				depth[v] = depth[u] + 1
-			}
-			indeg[v]--
-			if indeg[v] == 0 {
-				queue = append(queue, v)
-			}
-		}
-	}
-	// Nodes in or downstream of a cycle never settle; park them just below the
-	// deepest node pointing at them.
-	for i := 0; i < n; i++ {
-		if settled[i] {
-			continue
-		}
-		for _, u := range preds[i] {
-			if depth[i] < depth[u]+1 {
-				depth[i] = depth[u] + 1
-			}
-		}
-	}
-	maxDepth := 0
-	for _, d := range depth {
-		if d > maxDepth {
-			maxDepth = d
-		}
-	}
-	byLayer := make([][]int, maxDepth+1)
-	// Nodes were appended in declaration order, so each layer starts in the
-	// order the diagram declared them in.
-	for i, d := range depth {
-		byLayer[d] = append(byLayer[d], i)
-	}
-	untangle(byLayer, preds, succs)
-	return byLayer
-}
-
-// untangle reorders the nodes inside each layer to reduce edge crossings and
-// keep children near their parents, the way mermaid's dagre layout does. Each
-// layer is sorted by the mean position ("barycenter") of its neighbours in
-// the adjacent layer, sweeping downwards and then upwards for a few rounds.
-// Nodes with no neighbour in the reference layer keep their current relative
-// (declaration) order.
-func untangle(byLayer [][]int, preds, succs [][]int) {
-	n := 0
-	for _, layer := range byLayer {
-		n += len(layer)
-	}
-	layerOf := make([]int, n)
-	pos := make([]int, n)
-	for l, layer := range byLayer {
-		for i, node := range layer {
-			layerOf[node] = l
-			pos[node] = i
-		}
-	}
-	for round := 0; round < 4; round++ {
-		// Downwards sweep: order each layer after its predecessors' row.
-		for l := 1; l < len(byLayer); l++ {
-			sortLayer(byLayer[l], pos, layerOf, l-1, preds)
-		}
-		// Upwards sweep: order each layer after its successors' row, which
-		// pulls merge targets under the nodes that feed them.
-		for l := len(byLayer) - 2; l >= 0; l-- {
-			sortLayer(byLayer[l], pos, layerOf, l+1, succs)
-		}
-	}
-}
-
-// sortLayer stably sorts one layer by the barycenter of its neighbours'
-// positions in reference layer ref, and refreshes pos with the new order.
-func sortLayer(layer []int, pos, layerOf []int, ref int, adj [][]int) {
-	type entry struct {
-		key    float64
-		linked bool
-		node   int
-		order  int
-	}
-	entries := make([]entry, len(layer))
-	for i, node := range layer {
-		e := entry{node: node, order: i}
-		sum, count := 0, 0
-		for _, u := range adj[node] {
-			if layerOf[u] == ref {
-				sum += pos[u]
-				count++
-			}
-		}
-		if count > 0 {
-			e.key = float64(sum) / float64(count)
-			e.linked = true
-		}
-		entries[i] = e
-	}
-	keyOf := func(e entry) float64 {
-		if e.linked {
-			return e.key
-		}
-		// Unlinked nodes keep their current slot: their key is their own
-		// position, so the stable sort interleaves them with linked ones.
-		return float64(e.order)
-	}
-	sort.SliceStable(entries, func(a, b int) bool {
-		return keyOf(entries[a]) < keyOf(entries[b])
-	})
-	for i, e := range entries {
-		layer[i] = e.node
-		pos[e.node] = i
-	}
-}
-
 // layoutAndBuild creates the shapes, positions them and wires up connectors.
+//
+// The layout is mermaid's layered layout: nodes are ranked, every rank an edge
+// spans beyond the first gets a dummy node so the edge has a lane of its own,
+// each rank is ordered to reduce crossings, edge ends are spread along the sides
+// of their nodes, and every edge is routed through its own row of the gap
+// between two ranks. See celllayout.go.
 func (p *parser) layoutAndBuild() {
+	p.dedupEdges()
+
 	shapes := make([]*model.Shape, len(p.nodes))
 	for i, n := range p.nodes {
 		shapes[i] = p.buildShape(n)
 	}
-	p.position(shapes)
+
+	l := p.buildLayered(shapes)
+	l.position(shapes)
+	l.routeEdges(shapes)
 
 	for _, s := range shapes {
 		p.doc.AddShape(s)
 	}
-	seen := make(map[string]bool, len(p.edges))
-	for _, e := range p.edges {
-		key := fmt.Sprintf("%d>%d:%d:%v:%v:%s", e.from, e.to, e.style, e.arrowStart, e.arrowEnd, e.label)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
+	for ei, e := range p.edges {
 		from, to := shapes[e.from], shapes[e.to]
-		fp, tp := preferredPoints(from, to, p.dir)
+		fp, tp := l.ports[ei][0], l.ports[ei][1]
+		if fp < 0 || tp < 0 {
+			fp, tp = preferredPoints(from, to, p.dir)
+		}
 		c := model.NewConnector(from.ID, fp, to.ID, tp)
 		c.Style = e.style
 		c.ArrowStart = e.arrowStart
 		c.ArrowEnd = e.arrowEnd
 		c.Label = e.label
+		if pts := l.waypoints(ei, from, to); len(pts) > 0 {
+			c.Waypoints = pts
+		}
 		p.doc.AddConnector(c)
 	}
-	p.doc.ExpandToFit()
+	p.growCanvas(l)
+}
+
+// dedupEdges drops edges that repeat one another exactly. It runs before the
+// layout so a diagram that states the same link fifty times is laid out once:
+// fifty copies would otherwise crowd fifty ports onto one side of a node.
+func (p *parser) dedupEdges() {
+	if len(p.edges) < 2 {
+		return
+	}
+	seen := make(map[string]bool, len(p.edges))
+	out := p.edges[:0]
+	for _, e := range p.edges {
+		key := fmt.Sprintf("%d>%d:%d:%v:%v:%s", e.from, e.to, e.style,
+			e.arrowStart, e.arrowEnd, e.label)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, e)
+	}
+	p.edges = out
 }
 
 // buildShape turns a parsed node into a model shape with its label.
 func (p *parser) buildShape(n *nodeRec) *model.Shape {
-	lines := contentLines(n)
+	lines := nodeLabel(n)
 	w, h := fitSize(n.spec, lines)
-	s := model.NewShape(n.spec.shapeType, marginX, marginY, w, h)
+	s := model.NewShape(n.spec.shapeType, cellMargin, cellMargin, w, h)
 	s.BorderStyle = n.spec.border
 	s.Content = lines
+	// The four default points come first so a diagram with one edge per side
+	// needs no extra points, and so the layout engine can append its spread
+	// ports after them.
+	s.Connections = s.DefaultConnectionPoints()
 	return s
 }
 
-// contentLines returns the text a node's shape should display. A node with no
-// label shows its id, as mermaid does.
-func contentLines(n *nodeRec) []string {
-	src := n.label
-	if src == "" {
-		src = n.id
+// growCanvas enlarges the document to cover the diagram, including any side
+// lane a back edge was given: ExpandToFit only measures shapes, and a lane
+// reaches past all of them.
+func (p *parser) growCanvas(l *layered) {
+	maxX, maxY := 0, 0
+	for i := range p.doc.Shapes {
+		s := &p.doc.Shapes[i]
+		if v := s.X + s.Width; v > maxX {
+			maxX = v
+		}
+		if v := s.Y + s.Height; v > maxY {
+			maxY = v
+		}
 	}
-	lines := strings.Split(src, "\n")
-	for i := range lines {
-		lines[i] = strings.TrimSpace(lines[i])
+	p.doc.ExpandToFit()
+	if l.lanes > 0 {
+		vertical := p.dir == DirTopDown || p.dir == DirBottomUp
+		lane := maxX + cellLaneSep*(1+l.lanes) + cellMargin
+		if vertical {
+			if lane > p.doc.Width {
+				p.doc.Width = lane
+			}
+		} else if lane > p.doc.Height {
+			p.doc.Height = lane
+		}
 	}
-	return lines
+	if w := maxX + cellMargin; w > p.doc.Width {
+		p.doc.Width = w
+	}
+	if h := maxY + cellMargin; h > p.doc.Height {
+		p.doc.Height = h
+	}
 }
 
 // fitSize returns the smallest size that holds lines without going below the
@@ -931,57 +826,6 @@ func fitSize(sp shapeSpec, lines []string) (int, int) {
 		w++
 	}
 	return max(w, 3), max(h, 3)
-}
-
-// position assigns X/Y so that each layer sits one step further along the
-// layout's main axis and nodes within a layer are spread across the other.
-func (p *parser) position(shapes []*model.Shape) {
-	prim := make([]int, len(shapes))
-	cross := make([]int, len(shapes))
-	cursor := 0
-	for _, layer := range p.layers() {
-		if len(layer) == 0 {
-			continue
-		}
-		// Size the layer's band and the row of nodes it holds.
-		band := 0
-		rowWidth := 0
-		for _, i := range layer {
-			s := shapes[i]
-			band = max(band, p.dir.primaryExtent(s))
-			rowWidth += p.dir.crossExtent(s)
-		}
-		rowWidth += nodeGap * (len(layer) - 1)
-
-		offset := -rowWidth / 2
-		for _, i := range layer {
-			s := shapes[i]
-			centre := cursor + (band-p.dir.primaryExtent(s))/2
-			if p.dir.primaryNegated() {
-				centre = -(centre + p.dir.primaryExtent(s))
-			}
-			prim[i] = centre
-			cross[i] = offset
-			offset += p.dir.crossExtent(s) + nodeGap
-		}
-		cursor += band + layerGap
-	}
-
-	minPrim, minCross := math.MaxInt, math.MaxInt
-	for i := range shapes {
-		minPrim = min(minPrim, prim[i])
-		minCross = min(minCross, cross[i])
-	}
-	vertical := p.dir == DirTopDown || p.dir == DirBottomUp
-	for i, s := range shapes {
-		if vertical {
-			s.X = cross[i] - minCross + marginX
-			s.Y = prim[i] - minPrim + marginY
-		} else {
-			s.X = prim[i] - minPrim + marginX
-			s.Y = cross[i] - minCross + marginY
-		}
-	}
 }
 
 // preferredPoints chooses which connection points an edge uses, based on where

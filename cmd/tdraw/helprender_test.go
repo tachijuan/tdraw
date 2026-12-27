@@ -192,7 +192,7 @@ func TestHelpCloseKeys(t *testing.T) {
 		t.Fatal("? did not open the help dialog")
 	}
 	plain := stripANSI(m.View())
-	if !strings.Contains(plain, "tdraw help") {
+	if !strings.Contains(plain, "tdraw "+version+" help") {
 		t.Fatal("help title missing from the view")
 	}
 	if !strings.Contains(plain, "press ? or esc to close") {

@@ -160,12 +160,33 @@ func TestQuitConfirmationModal(t *testing.T) {
 		t.Errorf("the quit modal is still up:\n%s", stripANSI(m.View()))
 	}
 
-	// Esc cancels too.
+	// Esc cancels too — both under the name bubbletea actually sends ("esc")
+	// and under the legacy "escape" spelling.
 	m = sendKey(t, m, "q")
-	m = sendKey(t, m, "escape")
+	m = sendKey(t, m, "esc")
 	if m.quitting || m.confirmQuit {
 		t.Fatalf("esc = confirmQuit %v quitting %v, want false/false", m.confirmQuit, m.quitting)
 	}
+	m = sendKey(t, m, "q")
+	m = sendSpecial(t, m, tea.KeyEsc)
+	if m.quitting || m.confirmQuit {
+		t.Fatalf("KeyEsc = confirmQuit %v quitting %v, want false/false", m.confirmQuit, m.quitting)
+	}
+	m = sendKey(t, m, "q")
+	m = sendKey(t, m, "escape")
+	if m.quitting || m.confirmQuit {
+		t.Fatalf("escape = confirmQuit %v quitting %v, want false/false", m.confirmQuit, m.quitting)
+	}
+
+	// Esc answers the modal even while a drawing tool is active: the modal is
+	// on top, so the tool's own Esc handling must not steal the key.
+	m.tm.SetActive("t", m.doc)
+	m = sendKey(t, m, "q")
+	m = sendSpecial(t, m, tea.KeyEsc)
+	if m.quitting || m.confirmQuit {
+		t.Fatalf("esc under the text tool = confirmQuit %v quitting %v, want false/false", m.confirmQuit, m.quitting)
+	}
+	m.tm.SetActive(m.sel.Key(), m.doc)
 
 	// y confirms.
 	m = sendKey(t, m, "q")

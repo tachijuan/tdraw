@@ -830,8 +830,8 @@ func (t *SelectTool) cycleBorderSelected(doc *model.Document) {
 }
 
 // cycleArrowsSelected advances the arrow heads of the selected connector one
-// step through the cycle: no arrows → end arrow → arrows on both ends → no
-// arrows. With no connector selected it does nothing.
+// step through all four arrow states: no arrows → end arrow → start arrow →
+// arrows on both ends → no arrows. With no connector selected it does nothing.
 func (t *SelectTool) cycleArrowsSelected(doc *model.Document) {
 	if doc == nil {
 		return
@@ -842,11 +842,14 @@ func (t *SelectTool) cycleArrowsSelected(doc *model.Document) {
 	}
 	switch {
 	case !conn.ArrowStart && !conn.ArrowEnd:
-		conn.ArrowEnd = true
+		conn.ArrowEnd = true // none → end
 	case !conn.ArrowStart && conn.ArrowEnd:
+		conn.ArrowEnd = false // end → start
 		conn.ArrowStart = true
+	case conn.ArrowStart && !conn.ArrowEnd:
+		conn.ArrowEnd = true // start → both
 	default:
-		conn.ArrowStart, conn.ArrowEnd = false, false
+		conn.ArrowStart, conn.ArrowEnd = false, false // both → none
 	}
 	doc.Dirty = true
 }

@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mattn/go-runewidth"
+
 	"github.com/juan/tdraw/internal/model"
 )
 
@@ -141,20 +143,48 @@ func TestParseNodeShapes(t *testing.T) {
 	}
 }
 
+// A label longer than mermaid's wrap width is wrapped onto several lines rather
+// than allowed to run the box off the end of the terminal, and the box grows
+// tall enough to hold every line.
 func TestParseShapesGrowToFitLongLabels(t *testing.T) {
 	doc := mustParse(t, `graph TD
   A[short]
   B[a very much longer label than the default box width]
 `)
 	short := shapeWithLabel(t, doc, "short")
-	long := shapeWithLabel(t, doc, "a very much longer label than the default box width")
-	if long.Width <= short.Width {
-		t.Errorf("long label box (%d) should be wider than short label box (%d)",
-			long.Width, short.Width)
+	if len(short.Content) != 1 {
+		t.Errorf("a short label was wrapped into %d lines", len(short.Content))
+	}
+
+	long := findShape(doc, "")
+	for i := range doc.Shapes {
+		if strings.Join(doc.Shapes[i].Content, "\n") != strings.Join(short.Content, "\n") &&
+			len(doc.Shapes[i].Content) > 1 {
+			long = &doc.Shapes[i]
+		}
+	}
+	if long == nil || len(long.Content) < 2 {
+		t.Fatalf("the long label was not wrapped (%s)", labels(doc))
+	}
+	// Every wrapped line has to respect the wrap width ...
+	for _, line := range long.Content {
+		if runewidth.StringWidth(line) > cellLabelWrap {
+			t.Errorf("line %q is %d cells, want at most %d",
+				line, runewidth.StringWidth(line), cellLabelWrap)
+		}
+	}
+	// ... and the box has to be big enough to hold all of them.
+	if long.InnerHeight() < len(long.Content) {
+		t.Errorf("long label does not fit: inner height %d < %d lines",
+			long.InnerHeight(), len(long.Content))
 	}
 	if long.InnerWidth() < long.TextWidth() {
 		t.Errorf("long label does not fit: inner %d < text %d",
 			long.InnerWidth(), long.TextWidth())
+	}
+	if long.Height <= short.Height {
+		t.Errorf("long label box (%d) should be taller than short label box (%d)",
+			long.Height, short.Height)
 	}
 }
 
@@ -580,8 +610,10 @@ func TestParseMalformedInputDoesNotPanic(t *testing.T) {
 				if s.Width < 3 || s.Height < 3 {
 					t.Errorf("%q: shape %q has size %dx%d", src, s.Content, s.Width, s.Height)
 				}
-				if len(s.Connections) != 4 {
-					t.Errorf("%q: shape %q has %d connection points, want 4",
+				// The four default points always come first; a side carrying more
+				// than one edge gets extra spread ports appended after them.
+				if len(s.Connections) < 4 {
+					t.Errorf("%q: shape %q has %d connection points, want 4 or more",
 						src, s.Content, len(s.Connections))
 				}
 			}
