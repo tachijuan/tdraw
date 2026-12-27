@@ -36,6 +36,11 @@ type MouseEvent struct {
 	// Alt reports whether the Alt modifier was held for this event. Alt is
 	// accepted as an alternative selection-toggle modifier.
 	Alt bool
+	// Double reports whether this press is the second half of a double-click:
+	// a press at the same cell as the previous one within the double-click
+	// window. Tools use it to give single clicks and double clicks different
+	// meanings (e.g. selecting versus adding a connector waypoint).
+	Double bool
 }
 
 // MouseEventType enumerates mouse event types.

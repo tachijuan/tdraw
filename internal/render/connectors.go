@@ -1,8 +1,11 @@
 package render
 
 import (
+	"strings"
+
 	"github.com/juan/tdraw/internal/connector"
 	"github.com/juan/tdraw/internal/model"
+	"github.com/mattn/go-runewidth"
 )
 
 // Colors used by connector rendering. Values are ANSI 256-color indices.
@@ -77,6 +80,44 @@ func (r *Renderer) RenderConnector(buf *CellBuffer, conn *model.Connector, doc *
 		fg = fromShape.FGColor
 	}
 	r.RenderConnectorPath(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, fg)
+	if conn.Label != "" {
+		r.renderConnectorLabel(buf, path, conn.Label, fg)
+	}
+}
+
+// labelRows is the number of blank rows left between a connector and its label.
+const labelRows = 1
+
+// renderConnectorLabel draws a connector's label centred over the middle of its
+// route, on the rows just above the line.
+//
+// The label is drawn over whatever else is there: a connector has no space of
+// its own to put text in, and a diagram that labels its links needs the text
+// more than it needs an empty row. Placing it above the line keeps the line
+// readable, which matters for a sequence diagram where the arrow is the point.
+func (r *Renderer) renderConnectorLabel(buf *CellBuffer, path []connector.Pt, label, fg string) {
+	cells, _ := expandPath(path)
+	if len(cells) < 2 {
+		return
+	}
+	if fg == "" {
+		fg = ColorConnector
+	}
+	mid := cells[len(cells)/2]
+	lines := strings.Split(label, "\n")
+	// The last line sits just above the connector and the rest stack upwards,
+	// so a multi-line label still reads top to bottom.
+	for i, line := range lines {
+		line = strings.TrimRight(line, " \t")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		y := mid.Y - labelRows - (len(lines) - 1 - i)
+		startX := mid.X - runewidth.StringWidth(line)/2
+		for j, rn := range []rune(line) {
+			buf.Set(startX+j, y, Cell{Rune: rn, FGColor: fg})
+		}
+	}
 }
 
 // ConnectorPath computes the routed cell path of a connector, honouring any
@@ -363,12 +404,14 @@ func (r *Renderer) RenderConnectionPoints(buf *CellBuffer, shape *model.Shape, h
 }
 
 // obstaclesOf returns the routing obstacles of a document: the bounds of every
-// visible shape.
+// visible shape that connectors have to go around. A container marked
+// PassThrough is left out, so a link between two of its members is not forced
+// outside the group it belongs to.
 func obstaclesOf(doc *model.Document) []connector.Rect {
 	out := make([]connector.Rect, 0, len(doc.Shapes))
 	for i := range doc.Shapes {
 		s := &doc.Shapes[i]
-		if s.Hidden {
+		if s.Hidden || s.PassThrough {
 			continue
 		}
 		out = append(out, connector.Rect{X: s.X, Y: s.Y, W: s.Width, H: s.Height})

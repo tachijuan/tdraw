@@ -138,9 +138,9 @@ func TestAppShiftClickToggleAndGroupOps(t *testing.T) {
 	}
 }
 
-// TestAppConnectorCornerDragCreatesSingleWaypoint verifies a multi-step drag of
-// a connector's line creates exactly ONE waypoint (Visio-style corner dragging)
-// rather than a waypoint per motion event.
+// TestAppConnectorCornerDragCreatesSingleWaypoint verifies a double-click on a
+// connector's line followed by a multi-step drag creates exactly ONE waypoint
+// (Visio-style corner dragging) rather than a waypoint per motion event.
 func TestAppConnectorCornerDragCreatesSingleWaypoint(t *testing.T) {
 	m := newApp(t)
 	drawRectAt(t, m, 2, 3, 8, 8)
@@ -155,13 +155,18 @@ func TestAppConnectorCornerDragCreatesSingleWaypoint(t *testing.T) {
 	}
 	connID := m.doc.Connectors[0].ID
 
-	// Select the connector, then start dragging its bare line.
+	// Select the connector with a single click — it must NOT add a waypoint.
 	m = sendKey(t, m, "v")
 	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 13, 5)
 	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 13, 5)
 	if m.sel.SelectedConnectorID() != connID {
 		t.Fatalf("connector not selected: %q", m.sel.SelectedConnectorID())
 	}
+	if conn := m.doc.GetConnector(connID); conn != nil && len(conn.Waypoints) != 0 {
+		t.Fatalf("single click added %d waypoints, want 0", len(conn.Waypoints))
+	}
+	// Double-click the line: the second press adds the waypoint and starts
+	// dragging it.
 	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 13, 5)
 	if !m.sel.IsConnectorDragging() {
 		t.Fatal("waypoint drag did not start")

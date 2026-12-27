@@ -1,0 +1,9 @@
+sequenceDiagram
+  actor User
+  participant App as Web App
+  participant Pay as Billing API
+  User->>App: Confirm order
+  App->>Pay: POST /charges
+  Pay-->>App: 201 Paid
+  App-->>User: Receipt ready
+

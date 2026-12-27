@@ -28,7 +28,13 @@ type Shape struct {
 	GroupID     string            `json:"group,omitempty"`
 	Locked      bool              `json:"locked"`
 	Hidden      bool              `json:"hidden"`
-	ZIndex      int               `json:"zIndex"`
+	// PassThrough marks a shape connectors may be routed through rather than
+	// around. A container — the box an architecture diagram draws around a
+	// group of services — is decoration rather than a physical object: treating
+	// it as an obstacle would send every link between two of its members on a
+	// detour around the outside of the group.
+	PassThrough bool `json:"passThrough,omitempty"`
+	ZIndex      int  `json:"zIndex"`
 	// Source records the text a FIGlet banner was generated from, so a banner
 	// can be re-edited (double-click in select mode). Empty for other shapes.
 	Source string `json:"source,omitempty"`

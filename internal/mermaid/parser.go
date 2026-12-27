@@ -1,5 +1,9 @@
-// Package mermaid converts Mermaid flowchart ("graph"/"flowchart") syntax into
-// tdraw documents.
+// Package mermaid converts Mermaid diagrams into tdraw documents. It handles
+// three diagram types, told apart by the keyword the source opens with:
+// flowcharts ("graph"/"flowchart", and any source with no recognised header),
+// sequence diagrams ("sequenceDiagram"/"sequence", see sequence.go) and
+// architecture diagrams ("architecture"/"architecture-beta", see
+// architecture.go).
 //
 //	graph TD; A-->B;
 //
@@ -43,6 +47,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -83,8 +88,8 @@ func (d Direction) String() string {
 // for; a shape only grows past them when its label needs the room.
 const (
 	minBoxW, minBoxH     = 15, 5  // rect, rounded rect, subroutine, flag, cylinder
-	minDiamondW, minDiaH = 20, 20 // diamond
-	minCircleW, minCirH  = 20, 20 // circle
+	minDiamondW, minDiaH = 15, 10 // diamond
+	minCircleW, minCirH  = 15, 10 // circle
 )
 
 // Layout spacing, in cells.
@@ -216,6 +221,12 @@ type parser struct {
 // statements, or a header naming a different mermaid diagram type. Individual
 // malformed statements are skipped, never fatal.
 func Parse(src string) (*model.Document, error) {
+	switch detectDiagramKind(src) {
+	case kindSequence:
+		return parseSequence(src)
+	case kindArchitecture:
+		return parseArchitecture(src)
+	}
 	p := &parser{
 		index: make(map[string]int),
 		doc:   model.NewDocument(),
@@ -225,13 +236,19 @@ func Parse(src string) (*model.Document, error) {
 		return nil, err
 	}
 	if len(p.nodes) == 0 {
-		if strings.TrimSpace(src) == "" {
-			return nil, fmt.Errorf("mermaid: empty source")
-		}
-		return nil, fmt.Errorf("mermaid: no nodes found in source")
+		return nil, errNoContent(src, "nodes")
 	}
 	p.layoutAndBuild()
 	return p.doc, nil
+}
+
+// errNoContent reports a source that parsed but produced nothing: either it was
+// empty or it held no statements of the kind the diagram type needs.
+func errNoContent(src, what string) error {
+	if strings.TrimSpace(src) == "" {
+		return fmt.Errorf("mermaid: empty source")
+	}
+	return fmt.Errorf("mermaid: no %s found in source", what)
 }
 
 // parseSource splits the source into statements and parses each one.
@@ -262,6 +279,37 @@ func (p *parser) parseSource(src string) error {
 	return nil
 }
 
+// diagramKind is the mermaid diagram type a source declares.
+type diagramKind int
+
+const (
+	// kindFlowchart is "graph"/"flowchart", and also any source with no
+	// recognised header, which is treated as a bare flowchart fragment.
+	kindFlowchart diagramKind = iota
+	// kindSequence is "sequenceDiagram" and its "sequence" alias.
+	kindSequence
+	// kindArchitecture is "architecture" and its "architecture-beta" alias.
+	kindArchitecture
+)
+
+// detectDiagramKind returns the type the source's first statement declares.
+func detectDiagramKind(src string) diagramKind {
+	for _, stmt := range splitStatements(src) {
+		fields := strings.Fields(stmt)
+		if len(fields) == 0 {
+			continue
+		}
+		switch strings.ToLower(fields[0]) {
+		case "sequencediagram", "sequence":
+			return kindSequence
+		case "architecture", "architecture-beta":
+			return kindArchitecture
+		}
+		return kindFlowchart
+	}
+	return kindFlowchart
+}
+
 // isFlowchartKeyword reports whether a lower-cased first word could belong to
 // a flowchart. Known diagram types other than flowcharts return false;
 // anything unrecognised returns true.
@@ -269,11 +317,11 @@ func isFlowchartKeyword(keyword string) bool {
 	switch keyword {
 	case "graph", "flowchart":
 		return true
-	case "sequencediagram", "classdiagram", "statediagram", "statediagram-v2",
-		"erdiagram", "journey", "gantt", "pie", "mindmap", "timeline",
-		"gitgraph", "quadrantchart", "requirementdiagram", "sankey-beta",
-		"xychart-beta", "block-beta", "c4context", "c4container",
-		"information":
+	case "sequencediagram", "sequence", "classdiagram", "statediagram",
+		"statediagram-v2", "erdiagram", "journey", "gantt", "pie", "mindmap",
+		"timeline", "gitgraph", "quadrantchart", "requirementdiagram",
+		"sankey-beta", "xychart-beta", "block-beta", "c4context", "c4container",
+		"information", "architecture", "architecture-beta":
 		return false
 	}
 	return true
@@ -722,12 +770,87 @@ func (p *parser) layers() [][]int {
 		}
 	}
 	byLayer := make([][]int, maxDepth+1)
-	// Nodes were appended in declaration order, so each layer keeps the order
-	// the diagram declared them in.
+	// Nodes were appended in declaration order, so each layer starts in the
+	// order the diagram declared them in.
 	for i, d := range depth {
 		byLayer[d] = append(byLayer[d], i)
 	}
+	untangle(byLayer, preds, succs)
 	return byLayer
+}
+
+// untangle reorders the nodes inside each layer to reduce edge crossings and
+// keep children near their parents, the way mermaid's dagre layout does. Each
+// layer is sorted by the mean position ("barycenter") of its neighbours in
+// the adjacent layer, sweeping downwards and then upwards for a few rounds.
+// Nodes with no neighbour in the reference layer keep their current relative
+// (declaration) order.
+func untangle(byLayer [][]int, preds, succs [][]int) {
+	n := 0
+	for _, layer := range byLayer {
+		n += len(layer)
+	}
+	layerOf := make([]int, n)
+	pos := make([]int, n)
+	for l, layer := range byLayer {
+		for i, node := range layer {
+			layerOf[node] = l
+			pos[node] = i
+		}
+	}
+	for round := 0; round < 4; round++ {
+		// Downwards sweep: order each layer after its predecessors' row.
+		for l := 1; l < len(byLayer); l++ {
+			sortLayer(byLayer[l], pos, layerOf, l-1, preds)
+		}
+		// Upwards sweep: order each layer after its successors' row, which
+		// pulls merge targets under the nodes that feed them.
+		for l := len(byLayer) - 2; l >= 0; l-- {
+			sortLayer(byLayer[l], pos, layerOf, l+1, succs)
+		}
+	}
+}
+
+// sortLayer stably sorts one layer by the barycenter of its neighbours'
+// positions in reference layer ref, and refreshes pos with the new order.
+func sortLayer(layer []int, pos, layerOf []int, ref int, adj [][]int) {
+	type entry struct {
+		key    float64
+		linked bool
+		node   int
+		order  int
+	}
+	entries := make([]entry, len(layer))
+	for i, node := range layer {
+		e := entry{node: node, order: i}
+		sum, count := 0, 0
+		for _, u := range adj[node] {
+			if layerOf[u] == ref {
+				sum += pos[u]
+				count++
+			}
+		}
+		if count > 0 {
+			e.key = float64(sum) / float64(count)
+			e.linked = true
+		}
+		entries[i] = e
+	}
+	keyOf := func(e entry) float64 {
+		if e.linked {
+			return e.key
+		}
+		// Unlinked nodes keep their current slot: their key is their own
+		// position, so the stable sort interleaves them with linked ones.
+		return float64(e.order)
+	}
+	sort.SliceStable(entries, func(a, b int) bool {
+		return keyOf(entries[a]) < keyOf(entries[b])
+	})
+	for i, e := range entries {
+		layer[i] = e.node
+		pos[e.node] = i
+	}
 }
 
 // layoutAndBuild creates the shapes, positions them and wires up connectors.
@@ -796,6 +919,17 @@ func fitSize(sp shapeSpec, lines []string) (int, int) {
 	border := sp.border.BorderThickness() * 2
 	w := max(sp.minW, textW+border+sp.padX)
 	h := max(sp.minH, len(lines)+border+sp.padY)
+	// Shapes whose sides slant inwards (hexagon, trapezoid) give up columns
+	// on each side to keep their text clear of the outline. Widen the box
+	// until the label fits the narrowed text area; the slant grows with the
+	// width more slowly than the width itself, so this terminates quickly.
+	for sp.shapeType == model.ShapeHexagon || sp.shapeType == model.ShapeTrapezoid {
+		probe := model.NewShape(sp.shapeType, 0, 0, w, h)
+		if textW <= probe.InnerWidth()-2*probe.ContentInset() {
+			break
+		}
+		w++
+	}
 	return max(w, 3), max(h, 3)
 }
 

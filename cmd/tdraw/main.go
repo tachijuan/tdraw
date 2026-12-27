@@ -93,9 +93,12 @@ type appModel struct {
 	// Enter); empty when composing a new banner.
 	figletPending bool
 	figletBuf     string
-	figletX       int
-	figletY       int
-	figletEditID  string
+	// figletCursor is the caret into figletBuf, in runes: where the next
+	// keystroke types and what backspace cuts behind.
+	figletCursor int
+	figletX      int
+	figletY      int
+	figletEditID string
 
 	// Double-click detection for editing figlet banners in select mode.
 	lastClickTime time.Time
@@ -208,7 +211,7 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.antsPending = false
 		return m, nil
 	case tea.KeyMsg:
-		return m.handleKey(msg.String())
+		return m.handleKeyMsg(msg)
 	case tea.WindowSizeMsg:
 		m.winW, m.winH = msg.Width, msg.Height
 		w, h := m.canvasSize()
@@ -220,7 +223,43 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
+// typedRunes returns the text a key message types into a text field: the runes
+// it carries, or nil when the message is a chord rather than typing (ctrl+z,
+// alt+x, a bare arrow key, ...).
+//
+// The runes are read straight off the message rather than parsed back out of
+// KeyMsg.String(). That matters in two ways: String() wraps a paste in
+// brackets, so parsing it back would type a stray "[" and "]" around pasted
+// text, and String() spells a chord "ctrl+z", which parsing back would type as
+// the six characters "ctrl+z". It also keeps a paste's embedded newlines, which
+// the mermaid importer turns into source lines.
+func typedRunes(msg tea.KeyMsg) []rune {
+	switch msg.Type {
+	case tea.KeyRunes, tea.KeySpace:
+	default:
+		return nil
+	}
+	if msg.Alt {
+		// Alt prefixes a chord (alt+x); the terminal does not mean the letter.
+		return nil
+	}
+	out := make([]rune, 0, len(msg.Runes))
+	for _, r := range msg.Runes {
+		// Printable text only: control bytes inside a message carry no text.
+		if r >= 0x20 || r == '\n' || r == '\t' {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// handleKeyMsg dispatches one key press. The message, not its String(), is what
+// the text-entry handlers need: see typedRunes.
+func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
 	// While a text box is being edited every key belongs to the editor, so
 	// tool-switch letters cannot be typed into the text and 'q' types a "q"
 	// instead of quitting.
@@ -247,19 +286,19 @@ func (m *appModel) handleKey(key string) (tea.Model, tea.Cmd) {
 	// While a figlet banner is being composed every key belongs to the
 	// composer: letters type the banner text, Enter generates it.
 	if m.figletPending {
-		return m.handleFigletKey(key)
+		return m.handleFigletKey(msg)
 	}
 
 	// While a filename prompt is open every key belongs to it: the prompt
 	// takes priority over tool switching and other global shortcuts.
 	if m.promptKind != "" {
-		return m.handlePromptKey(key)
+		return m.handlePromptKey(msg)
 	}
 
 	// The mermaid import dialog is modal: while it is open, every key goes to
 	// its handler (typing, ctrl+j for newline, enter to import, esc to cancel).
 	if m.importingMermaid {
-		return m.handleMermaidKey(key)
+		return m.handleMermaidKey(msg)
 	}
 
 	// The help dialog is modal for the keys that close it: 'q' must not quit
@@ -489,7 +528,8 @@ func (m *appModel) closePrompt() {
 // move it, backspace deletes behind it and delete in front of it; Enter
 // confirms, and Escape cancels. A failed operation keeps the prompt open with
 // the error in the status line so the name can be corrected.
-func (m *appModel) handlePromptKey(key string) (tea.Model, tea.Cmd) {
+func (m *appModel) handlePromptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
 	switch key {
 	case "ctrl+c":
 		m.closePrompt()
@@ -540,14 +580,9 @@ func (m *appModel) handlePromptKey(key string) (tea.Model, tea.Cmd) {
 	default:
 		// Printable keys type at the caret. A key can carry more than one rune
 		// (a fast burst of typing or a paste reaches the app as a single key
-		// message), so every printable rune of it is inserted; named keys with
-		// no printable text (pgup, ...) type nothing.
-		typed := make([]rune, 0, len(key))
-		for _, r := range []rune(key) {
-			if r >= 0x20 {
-				typed = append(typed, r)
-			}
-		}
+		// message), so every rune of it is inserted; named keys with no
+		// printable text (pgup, ...) type nothing.
+		typed := typedRunes(msg)
 		if len(typed) == 0 {
 			return m, nil
 		}
@@ -632,17 +667,23 @@ func (m *appModel) startFigletEdit(s *model.Shape) {
 	m.beginTransaction()
 	m.figletPending = true
 	m.figletBuf = s.Source
+	m.figletCursor = len([]rune(s.Source))
 	m.figletX, m.figletY = s.X, s.Y
 	m.figletEditID = s.ID
 	m.err = fmt.Sprintf("Editing figlet %q — Enter to update, Esc to cancel", s.Source)
 }
 
-// handleFigletKey processes keys while a figlet banner is being composed.
-// Printable keys append to the buffer, backspace deletes, Enter generates the
-// banner, Escape cancels, and Tab cycles the font. The preview re-renders on
-// every keystroke and font change, so font cycling is immediate.
-func (m *appModel) handleFigletKey(key string) (tea.Model, tea.Cmd) {
+// figletRunes returns the composer's buffer as runes.
+func (m *appModel) figletRunes() []rune { return []rune(m.figletBuf) }
+
+// handleFigletKey processes keys while a figlet banner is being composed. It is
+// an ordinary text field: printable keys type at the caret, the arrow keys and
+// Home/End move it, backspace and delete cut at it, Enter generates the banner,
+// Escape cancels, and Tab cycles the font. The preview re-renders on every
+// keystroke and font change, so font cycling is immediate.
+func (m *appModel) handleFigletKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	ft := m.figlet
+	key := msg.String()
 	switch key {
 	case "ctrl+c":
 		m.figletPending = false
@@ -665,32 +706,76 @@ func (m *appModel) handleFigletKey(key string) (tea.Model, tea.Cmd) {
 		m.commitTransaction()
 		m.figletPending = false
 		m.figletBuf = ""
+		m.figletCursor = 0
 		return m, nil
 	case "escape", "esc":
 		m.commitTransaction()
 		m.figletPending = false
 		m.figletBuf = ""
+		m.figletCursor = 0
 		m.figletEditID = ""
 		m.err = "Figlet cancelled"
 		return m, nil
-	case "backspace":
-		if n := len([]rune(m.figletBuf)); n > 0 {
-			r := []rune(m.figletBuf)
-			m.figletBuf = string(r[:n-1])
+	case "backspace", "ctrl+h":
+		// Delete the character behind the caret and pull the rest left. Terminals
+		// disagree on what Backspace sends (DEL or ^H); both mean backspace here.
+		if r := m.figletRunes(); m.figletCursor > 0 && len(r) > 0 {
+			at := clampCaret(m.figletCursor, len(r))
+			m.figletBuf = string(append(r[:at-1], r[at:]...))
+			m.figletCursor = at - 1
+			m.figletStatus()
 		}
+		return m, nil
+	case "delete", "ctrl+d":
+		// Delete the character under the caret.
+		if r := m.figletRunes(); len(r) > 0 {
+			at := clampCaret(m.figletCursor, len(r))
+			m.figletBuf = string(append(r[:at], r[at+1:]...))
+			m.figletStatus()
+		}
+		return m, nil
+	case "left", "ctrl+b":
+		m.figletCursor = clampCaret(m.figletCursor-1, len(m.figletRunes()))
+		return m, nil
+	case "right", "ctrl+f":
+		m.figletCursor = clampCaret(m.figletCursor+1, len(m.figletRunes()))
+		return m, nil
+	case "home", "ctrl+a":
+		m.figletCursor = 0
+		return m, nil
+	case "end":
+		m.figletCursor = len(m.figletRunes())
 		return m, nil
 	case "tab":
 		ft.CycleFont()
 		m.err = fmt.Sprintf("Figlet font: %s (type text, Enter to generate)", ft.FontName())
 		return m, nil
 	default:
-		// Any single-rune key types into the banner text.
-		if r := []rune(key); len(r) == 1 && r[0] >= 0x20 {
-			m.figletBuf += string(r)
-			m.err = fmt.Sprintf("Figlet: %q (font: %s, Enter to generate)", m.figletBuf, ft.FontName())
+		// Printable keys type at the caret. A key can carry more than one rune
+		// (a fast burst of typing or a paste reaches the app as a single key
+		// message), so every rune of it is inserted; a chord types nothing.
+		typed := typedRunes(msg)
+		if len(typed) == 0 {
+			return m, nil
 		}
+		b := m.figletRunes()
+		at := clampCaret(m.figletCursor, len(b))
+		merged := make([]rune, 0, len(b)+len(typed))
+		merged = append(merged, b[:at]...)
+		merged = append(merged, typed...)
+		merged = append(merged, b[at:]...)
+		m.figletBuf = string(merged)
+		m.figletCursor = at + len(typed)
+		m.figletStatus()
 		return m, nil
 	}
+}
+
+// figletStatus puts the composer's current text in the status line. Cutting
+// text leaves the banner preview nearly unchanged, so the status line is what
+// tells the user what Enter would generate.
+func (m *appModel) figletStatus() {
+	m.err = fmt.Sprintf("Figlet: %q (font: %s, Enter to generate)", m.figletBuf, m.figlet.FontName())
 }
 
 func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
@@ -745,6 +830,7 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if evt.Type == tools.MousePress && evt.Button == 0 {
 			m.beginTransaction()
 			m.figletBuf = ""
+			m.figletCursor = 0
 			m.figletX, m.figletY = wx, wy
 			m.figletEditID = ""
 			m.figletPending = true
@@ -768,6 +854,9 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		wasDouble := !modified && active.Key() == m.sel.Key() && m.isDoubleClick(wx, wy)
 		m.lastClickTime = time.Now()
 		m.lastClickX, m.lastClickY = wx, wy
+		// Tools receive the flag so a double-click can do something different
+		// from a single click (e.g. adding a connector waypoint).
+		evt.Double = wasDouble
 		if wasDouble {
 			if s := tools.HitTest(m.doc, wx, wy); s != nil {
 				if s.Source != "" {
@@ -1238,6 +1327,32 @@ func (m *appModel) paintDragSelectRect(buf *render.CellBuffer) {
 	buf.Set(x1, y1, cell)
 }
 
+// figletCaretColumn returns the banner column the composer's caret sits in:
+// text[:at] laid out one full cell per character, plus the letter spacing
+// between cells. A caret at the end of the text lands one column past the last
+// cell, which is where the next character would start. Before anything is typed
+// the caret sits at the start of the placeholder.
+func figletCaretColumn(text string, at int, placeholder bool, cellWidth int) int {
+	if cellWidth < 1 {
+		cellWidth = 1
+	}
+	if placeholder {
+		at = 0
+	}
+	r := []rune(text)
+	at = clampCaret(at, len(r))
+	col := at * (cellWidth + 1)
+	// The last character carries no trailing spacing, so the caret never sits
+	// further right than the end of that cell.
+	if last := len(r)*(cellWidth+1) - 1; col > last {
+		col = last
+	}
+	if col < 0 {
+		col = 0
+	}
+	return col
+}
+
 // paintFigletPreview draws a live preview of the banner being composed: a
 // dashed placeholder box sized to the current text, with the banner rendered
 // inside it. It re-renders on every keystroke and on font changes, so cycling
@@ -1266,6 +1381,17 @@ func (m *appModel) paintFigletPreview(buf *render.CellBuffer) {
 		if lw := lipgloss.Width(l); lw > w {
 			w = lw
 		}
+	}
+
+	// The caret's column follows the composer's caret index. Every character of
+	// a banner covers one full cell (CellWidth columns) plus the letter spacing
+	// between cells, so index i starts at column i*(CellWidth+1) and the caret
+	// past the last character sits at the end of that character's cell.
+	caretCol := figletCaretColumn(previewText, m.figletCursor, placeholder, m.figlet.Font().CellWidth())
+	// The box has to be wide enough to hold the caret, or the caret would be
+	// drawn on the border (or past it).
+	if w < caretCol+1 {
+		w = caretCol + 1
 	}
 
 	x0 := m.figletX - m.cv.ViewportX - 1
@@ -1300,11 +1426,10 @@ func (m *appModel) paintFigletPreview(buf *render.CellBuffer) {
 		}
 	}
 
-	// The caret shows where the next keystroke lands: at the start of the
-	// placeholder before anything has been typed, and just past the last glyph
-	// of the banner once the text is real (a FIGlet banner is art, so its end
-	// is the end of the text it stands for).
-	cx, cy := x0+1, y0+1
+	// The caret shows where the next keystroke lands. It rides the lowest banner
+	// row that carries art — the row the eye reads the banner off — at the
+	// column the caret index maps to, so the arrow keys move it on screen.
+	cx, cy := x0+1+caretCol, y0+1
 	if !placeholder {
 		for i, l := range lines {
 			last := -1
@@ -1316,7 +1441,7 @@ func (m *appModel) paintFigletPreview(buf *render.CellBuffer) {
 			if last < 0 {
 				continue
 			}
-			cx, cy = x0+1+last+1, y0+1+i
+			cy = y0 + 1 + i
 		}
 	}
 	// Keep the caret inside the box: a banner line as wide as the box would
@@ -1578,7 +1703,7 @@ func (m *appModel) statusBar(cw int) string {
 		hint = "type to edit, enter newline, esc done, ctrl+l align, ctrl+c quit"
 	}
 	if conn := m.sel.GetConnector(m.doc); conn != nil {
-		hint = "connector: drag end to re-attach, drag line to re-route, del deletes"
+		hint = "connector: drag end to re-attach, dbl-click line to add waypoint, a arrows, del deletes"
 		if m.sel.IsConnectorDragging() {
 			hint = "release on a connection point to re-attach"
 		}

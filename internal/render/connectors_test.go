@@ -421,3 +421,45 @@ func checkLines(t *testing.T, buf *CellBuffer, want []string) {
 func twoBoxDoc(t *testing.T) (*model.Document, *model.Shape, *model.Shape) {
 	return docWithTwoBoxes(t)
 }
+
+func TestRenderConnectorLabel(t *testing.T) {
+	doc, a, b := twoBoxDoc(t)
+	conn := model.NewConnector(a.ID, 1, b.ID, 3) // right -> left
+	conn.Label = "yes"
+	doc.AddConnector(conn)
+
+	buf := NewCellBuffer(10, 3)
+	NewRenderer().RenderConnectors(buf, doc)
+
+	// The label sits centred over the middle of the route, on the row above it:
+	// the path runs through (3,1)..(7,1), so its midpoint is (5,1), "yes" spans
+	// (4,0)-(6,0) and the line itself stays unbroken.
+	for x, want := range map[int]rune{4: 'y', 5: 'e', 6: 's'} {
+		c, _ := buf.Get(x, 0)
+		if c.Rune != want {
+			t.Errorf("cell (%d,0) = %q, want %q\nfull buffer:\n%s", x, c.Rune, want, buf.ToText())
+		}
+	}
+	if !strings.Contains(buf.ToLines()[1], "────") {
+		t.Errorf("the labelled line was overwritten:\n%s", buf.ToText())
+	}
+	// The label text is present in the rendered document.
+	if !strings.Contains(buf.ToText(), "yes") {
+		t.Errorf("label missing from render:\n%s", buf.ToText())
+	}
+}
+
+func TestRenderConnectorNoLabelLeavesLineIntact(t *testing.T) {
+	doc, a, b := twoBoxDoc(t)
+	conn := model.NewConnector(a.ID, 1, b.ID, 3)
+	doc.AddConnector(conn)
+
+	buf := NewCellBuffer(10, 3)
+	NewRenderer().RenderConnectors(buf, doc)
+
+	// Without a label the line runs unbroken between the boxes.
+	line := buf.ToLines()[1]
+	if !strings.Contains(line, "────") {
+		t.Errorf("line between boxes broken without a label: %q", line)
+	}
+}

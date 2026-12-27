@@ -112,6 +112,8 @@ func (t *SelectTool) HandleKey(key string, doc *model.Document) Tool {
 		t.cycleBorderSelected(doc)
 	case "h":
 		t.toggleShadowSelected(doc)
+	case "a":
+		t.cycleArrowsSelected(doc)
 	case "left":
 		t.nudgeSelected(doc, -1, 0)
 	case "right":
@@ -177,7 +179,7 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		if s == nil {
 			// No shape: try connector interactions before falling back to a
 			// drag-select rectangle.
-			if t.handleConnectorPress(evt.X, evt.Y, doc) {
+			if t.handleConnectorPress(evt, doc) {
 				return nil
 			}
 			// Start drag-select rectangle
@@ -189,9 +191,12 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 			return nil
 		}
 
-		// If clicking an already-selected shape, keep selection for group move
+		// If clicking an already-selected shape, keep selection for group move.
+		// Otherwise select the clicked shape — expanding to the whole group when
+		// it is a member of one, so clicking any group member selects every
+		// member (as in Visio and Monodraw).
 		if !t.isSelected(s.ID) {
-			t.selectedIDs = []string{s.ID}
+			t.selectedIDs = t.selectionFor(doc, s)
 			t.selectedConnector = ""
 		}
 		t.dragging = true
@@ -253,13 +258,17 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 	return nil
 }
 
-// handleConnectorPress tries a connector interaction at (x, y): dragging an
-// endpoint of an already-selected connector, moving a waypoint of it, or
-// selecting the connector under the pointer. It reports whether one matched.
-func (t *SelectTool) handleConnectorPress(x, y int, doc *model.Document) bool {
+// handleConnectorPress tries a connector interaction at the event position:
+// dragging an endpoint of an already-selected connector, moving a waypoint of
+// it, or selecting the connector under the pointer. A single click on the bare
+// line only selects the connector; a DOUBLE-click on it adds a waypoint at the
+// click position and starts dragging that new corner immediately. It reports
+// whether one matched.
+func (t *SelectTool) handleConnectorPress(evt MouseEvent, doc *model.Document) bool {
 	if doc == nil {
 		return false
 	}
+	x, y := evt.X, evt.Y
 	sel := t.GetConnector(doc)
 	if sel != nil {
 		// Endpoint of the selected connector?
@@ -302,11 +311,17 @@ func (t *SelectTool) handleConnectorPress(x, y int, doc *model.Document) bool {
 				t.connDragWP = wi
 				return true
 			}
-			// Dragging the bare line starts a reroute: a new waypoint is
-			// created at the drag position (connDragWP -1 means "create").
-			t.connDrag = connDragWaypoint
-			t.connDragID = id
-			t.connDragWP = -1
+			// A press on the bare line selects the connector and nothing
+			// more; only a double-click adds a waypoint. Creating one on
+			// every single press made the line "split" under the pointer
+			// and the new corner swallowed the next grab.
+			if evt.Double {
+				sel.Waypoints = append(sel.Waypoints, model.Point{X: x, Y: y})
+				t.connDrag = connDragWaypoint
+				t.connDragID = id
+				t.connDragWP = len(sel.Waypoints) - 1
+				doc.Dirty = true
+			}
 		}
 		return true
 	}
@@ -336,19 +351,13 @@ func (t *SelectTool) updateConnectorDrag(x, y int, doc *model.Document) {
 		t.connDragSnapX, t.connDragSnapY = s.ConnectionPointWorldPos(point)
 		t.connDragSnapOK = true
 	case connDragWaypoint:
-		if t.connDragWP < 0 {
-			// Dragging the bare line creates ONE new waypoint: it is appended
-			// on the first motion and t.connDragWP is then handed off to its
-			// index, so every later motion moves that single corner instead of
-			// trailing a new one per event (the old "pencil effect").
-			sel.Waypoints = append(sel.Waypoints, model.Point{X: x, Y: y})
-			t.connDragWP = len(sel.Waypoints) - 1
-		} else {
-			for len(sel.Waypoints) <= t.connDragWP {
-				sel.Waypoints = append(sel.Waypoints, model.Point{})
-			}
-			sel.Waypoints[t.connDragWP] = model.Point{X: x, Y: y}
+		// The dragged corner always exists: waypoint drags name an existing
+		// index, and a double-click on the bare line appends the new waypoint
+		// up front (see handleConnectorPress). Motions only move it.
+		for len(sel.Waypoints) <= t.connDragWP {
+			sel.Waypoints = append(sel.Waypoints, model.Point{})
 		}
+		sel.Waypoints[t.connDragWP] = model.Point{X: x, Y: y}
 		doc.Dirty = true
 	}
 }
@@ -703,6 +712,24 @@ func (t *SelectTool) FocusMode() bool { return t.focusMode }
 // DeleteSelected removes the selected shapes from the document.
 func (t *SelectTool) DeleteSelected() { t.deleteSelected() }
 
+// selectionFor returns the IDs a plain click on s should select. When s is a
+// member of a group the document knows about, every member of that group is
+// selected — clicking any member selects the whole group. When s is ungrouped
+// (or its GroupID is stale, referencing a group the document does not know),
+// only s is selected.
+func (t *SelectTool) selectionFor(doc *model.Document, s *model.Shape) []string {
+	if doc != nil && s.GroupID != "" {
+		if members := doc.ShapesInGroup(s.GroupID); len(members) > 0 {
+			ids := make([]string, len(members))
+			for i, m := range members {
+				ids[i] = m.ID
+			}
+			return ids
+		}
+	}
+	return []string{s.ID}
+}
+
 func (t *SelectTool) isSelected(id string) bool {
 	for _, sid := range t.selectedIDs {
 		if sid == id {
@@ -798,6 +825,28 @@ func (t *SelectTool) cycleBorderSelected(doc *model.Document) {
 			continue
 		}
 		s.BorderStyle = nextBorderStyle(s.BorderStyle)
+	}
+	doc.Dirty = true
+}
+
+// cycleArrowsSelected advances the arrow heads of the selected connector one
+// step through the cycle: no arrows → end arrow → arrows on both ends → no
+// arrows. With no connector selected it does nothing.
+func (t *SelectTool) cycleArrowsSelected(doc *model.Document) {
+	if doc == nil {
+		return
+	}
+	conn := t.GetConnector(doc)
+	if conn == nil {
+		return
+	}
+	switch {
+	case !conn.ArrowStart && !conn.ArrowEnd:
+		conn.ArrowEnd = true
+	case !conn.ArrowStart && conn.ArrowEnd:
+		conn.ArrowStart = true
+	default:
+		conn.ArrowStart, conn.ArrowEnd = false, false
 	}
 	doc.Dirty = true
 }

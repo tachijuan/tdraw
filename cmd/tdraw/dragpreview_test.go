@@ -132,7 +132,8 @@ func TestAppConnectorWaypointDragRendersLive(t *testing.T) {
 
 	viewBefore := stripANSI(m.View())
 
-	// Drag the bare line down: a waypoint is created at the drag position.
+	// Double-click the bare line: a waypoint is created at the click position
+	// and dragging it immediately re-routes the line.
 	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 13, 5)
 	if !m.sel.IsConnectorDragging() {
 		t.Fatal("waypoint drag did not start")

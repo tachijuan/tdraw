@@ -439,3 +439,29 @@ func TestPromptTypingBurstIsNotDropped(t *testing.T) {
 		t.Errorf("promptBuf = %q cursor %d, want pl-an and 3", m.promptBuf, m.promptCursor)
 	}
 }
+
+// TestPromptPasteCarriesNoBrackets verifies that a pasted message types only
+// its own text. KeyMsg.String() wraps a paste in "[...]" so that shortcuts do
+// not fire on pasted keys; reading the text back out of that string would type
+// the brackets into the name as well.
+func TestPromptPasteCarriesNoBrackets(t *testing.T) {
+	m := newApp(t)
+	m = sendKey(t, m, "ctrl+o")
+	m = clearPromptBuf(t, m)
+	m = sendKeyMsg(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("plan.txt"), Paste: true})
+	if m.promptBuf != "plan.txt" || m.promptCursor != 8 {
+		t.Errorf("promptBuf = %q cursor %d, want plan.txt and 8", m.promptBuf, m.promptCursor)
+	}
+}
+
+// TestPromptChordIsNotTypedAsItsName verifies that a key the prompt does not
+// bind types nothing: the chord's spelling ("ctrl+g") is a label, not text.
+func TestPromptChordIsNotTypedAsItsName(t *testing.T) {
+	m := newApp(t)
+	m = sendKey(t, m, "ctrl+o")
+	m = clearPromptBuf(t, m)
+	m = sendSpecial(t, m, tea.KeyCtrlG)
+	if m.promptBuf != "" {
+		t.Errorf("promptBuf = %q, want empty", m.promptBuf)
+	}
+}

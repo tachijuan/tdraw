@@ -22,7 +22,8 @@ const mermaidImportGap = 4
 //
 // Every key is consumed here: while the dialog is up 'i', 'q' and 'm' are text
 // to type, not shortcuts to run.
-func (m *appModel) handleMermaidKey(key string) (tea.Model, tea.Cmd) {
+func (m *appModel) handleMermaidKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
 	switch key {
 	case "ctrl+c":
 		m.closeMermaidDialog()
@@ -66,9 +67,9 @@ func (m *appModel) handleMermaidKey(key string) (tea.Model, tea.Cmd) {
 		m.mermaidCursorCol = len(m.mermaidLine(m.mermaidCursorLine))
 		return m, nil
 	default:
-		if r := []rune(key); len(r) > 0 && r[0] >= 0x20 {
-			// A key carrying text is inserted at the caret. A paste that arrives
-			// as one message with embedded newlines becomes several source lines.
+		// A key carrying text is inserted at the caret. A paste that arrives as
+		// one message with embedded newlines becomes several source lines.
+		if r := typedRunes(msg); len(r) > 0 {
 			m.mermaidInsert(string(r))
 		}
 		return m, nil

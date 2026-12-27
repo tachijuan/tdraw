@@ -421,3 +421,112 @@ func TestSelectionBoundsNoDoc(t *testing.T) {
 		t.Error("SelectionBounds(nil) with no stored doc should report false")
 	}
 }
+
+// connectorDoc builds a document with two rectangles and a connector between
+// their facing sides, and returns the tool with the connector selected. The
+// routed line runs horizontally between the two shapes.
+func connectorDoc(t *testing.T) (*model.Document, *SelectTool, *model.Connector) {
+	t.Helper()
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	a := addRect(doc, 2, 3, 8, 8)
+	b := addRect(doc, 20, 3, 26, 8)
+	a.EnsureDefaultConnections()
+	b.EnsureDefaultConnections()
+	c := model.NewConnector(a.ID, 1, b.ID, 3)
+	doc.AddConnector(c)
+	conn := doc.GetConnector(c.ID)
+	st.SetSelectedConnector(conn.ID)
+	return doc, st, conn
+}
+
+func TestSelectToolArrowCycleKey(t *testing.T) {
+	doc, st, c := connectorDoc(t)
+	// A fresh connector carries a single end arrow; 'a' must cycle it through
+	// both-ends → none → end-only and back.
+	if !c.ArrowEnd || c.ArrowStart {
+		t.Fatalf("fresh connector arrows = (%v,%v), want end-only", c.ArrowStart, c.ArrowEnd)
+	}
+	st.HandleKey("a", doc)
+	if !c.ArrowStart || !c.ArrowEnd {
+		t.Errorf("after first 'a': arrows = (%v,%v), want both", c.ArrowStart, c.ArrowEnd)
+	}
+	st.HandleKey("a", doc)
+	if c.ArrowStart || c.ArrowEnd {
+		t.Errorf("after second 'a': arrows = (%v,%v), want none", c.ArrowStart, c.ArrowEnd)
+	}
+	st.HandleKey("a", doc)
+	if c.ArrowStart || !c.ArrowEnd {
+		t.Errorf("after third 'a': arrows = (%v,%v), want end-only", c.ArrowStart, c.ArrowEnd)
+	}
+	if !doc.Dirty {
+		t.Error("'a' should mark the document dirty")
+	}
+
+	// With no connector selected the key is a no-op and must not panic.
+	other := NewSelectTool()
+	other.Activate(doc)
+	other.HandleKey("a", doc)
+}
+
+func TestSelectToolClickLineSelectsWithoutWaypoint(t *testing.T) {
+	doc, st, c := connectorDoc(t)
+	// Deselect first so the click has to select the connector itself.
+	st.SetSelectedConnector("")
+
+	// The line runs from (10,7) to (20,7); click its middle.
+	st.HandleMouse(press(15, 7), doc)
+	if st.SelectedConnectorID() != c.ID {
+		t.Fatalf("selected %q, want %q", st.SelectedConnectorID(), c.ID)
+	}
+	if len(c.Waypoints) != 0 {
+		t.Errorf("single click added %d waypoints, want 0", len(c.Waypoints))
+	}
+	// A click may jitter into motion events; none of them may create a corner.
+	st.HandleMouse(move(15, 8), doc)
+	st.HandleMouse(release(15, 8), doc)
+	if len(c.Waypoints) != 0 {
+		t.Errorf("click+motion added %d waypoints, want 0", len(c.Waypoints))
+	}
+}
+
+func TestSelectToolDoubleClickLineAddsWaypoint(t *testing.T) {
+	doc, st, c := connectorDoc(t)
+
+	// First press selects the connector.
+	st.HandleMouse(press(15, 7), doc)
+	st.HandleMouse(release(15, 7), doc)
+	if st.SelectedConnectorID() != c.ID {
+		t.Fatalf("connector not selected: %q", st.SelectedConnectorID())
+	}
+	if len(c.Waypoints) != 0 {
+		t.Fatalf("waypoints = %d after first press, want 0", len(c.Waypoints))
+	}
+
+	// Second press within the double-click window adds a waypoint AT the click
+	// position and starts dragging it.
+	second := press(15, 7)
+	second.Double = true
+	st.HandleMouse(second, doc)
+	if len(c.Waypoints) != 1 {
+		t.Fatalf("waypoints = %d after double-click, want 1", len(c.Waypoints))
+	}
+	if c.Waypoints[0] != (model.Point{X: 15, Y: 7}) {
+		t.Errorf("waypoint = %+v, want (15,7)", c.Waypoints[0])
+	}
+	if !st.IsConnectorDragging() {
+		t.Error("double-click should start dragging the new waypoint")
+	}
+
+	// Subsequent motion moves that single waypoint; no extra corners appear.
+	st.HandleMouse(move(15, 12), doc)
+	st.HandleMouse(move(16, 13), doc)
+	st.HandleMouse(release(16, 13), doc)
+	if len(c.Waypoints) != 1 {
+		t.Fatalf("waypoints = %d after drag, want 1", len(c.Waypoints))
+	}
+	if c.Waypoints[0] != (model.Point{X: 16, Y: 13}) {
+		t.Errorf("waypoint = %+v, want (16,13)", c.Waypoints[0])
+	}
+}

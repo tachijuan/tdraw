@@ -253,8 +253,8 @@ func TestAppConnectorReattach(t *testing.T) {
 	}
 }
 
-// TestAppConnectorWaypointReroute verifies dragging a connector's line adds a
-// waypoint that forces the route through it.
+// TestAppConnectorWaypointReroute verifies double-clicking a connector's line
+// adds a waypoint that forces the route through it.
 func TestAppConnectorWaypointReroute(t *testing.T) {
 	m := newApp(t)
 	drawRectAt(t, m, 2, 3, 8, 8)
@@ -269,14 +269,15 @@ func TestAppConnectorWaypointReroute(t *testing.T) {
 	}
 	connID := m.doc.Connectors[0].ID
 
-	// Select the connector and drag its middle (world (13,4)) down to
-	// world (13,10): screen (13,11).
+	// Select the connector with a single click, then double-click its middle
+	// (world (13,4)) and drag the new waypoint down to world (13,10):
+	// screen (13,11).
 	m = sendKey(t, m, "v")
 	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 13, 5) // select
 	if m.sel.SelectedConnectorID() != connID {
 		t.Fatalf("connector not selected")
 	}
-	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 13, 5) // start waypoint drag
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 13, 5) // double-click: add waypoint and drag it
 	if !m.sel.IsConnectorDragging() {
 		t.Fatal("waypoint drag did not start")
 	}
@@ -330,4 +331,45 @@ func TestAppHelpOverlaysCanvas(t *testing.T) {
 		t.Error("help rendered below the status bar")
 	}
 	_ = hdr
+}
+
+// TestAppConnectorArrowKeyCyclesArrows verifies the 'a' key in select mode
+// cycles the arrow heads of the selected connector.
+func TestAppConnectorArrowKeyCyclesArrows(t *testing.T) {
+	m := newApp(t)
+	drawRectAt(t, m, 2, 3, 8, 8)
+	drawRectAt(t, m, 20, 3, 26, 8)
+
+	m = sendKey(t, m, "c")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 8, 5)
+	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, 15, 5)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 20, 5)
+	if len(m.doc.Connectors) != 1 {
+		t.Fatalf("connectors = %d, want 1", len(m.doc.Connectors))
+	}
+	connID := m.doc.Connectors[0].ID
+
+	// Select the connector with a single click on its line.
+	m = sendKey(t, m, "v")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 13, 5)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 13, 5)
+	if m.sel.SelectedConnectorID() != connID {
+		t.Fatalf("connector not selected: %q", m.sel.SelectedConnectorID())
+	}
+	c := m.doc.GetConnector(connID)
+	if !c.ArrowEnd || c.ArrowStart {
+		t.Fatalf("fresh connector arrows = (%v,%v), want end-only", c.ArrowStart, c.ArrowEnd)
+	}
+
+	// 'a' must cycle the arrows of the selected connector.
+	m = sendKey(t, m, "a")
+	c = m.doc.GetConnector(connID)
+	if !c.ArrowStart || !c.ArrowEnd {
+		t.Errorf("after 'a': arrows = (%v,%v), want both ends", c.ArrowStart, c.ArrowEnd)
+	}
+	m = sendKey(t, m, "a")
+	c = m.doc.GetConnector(connID)
+	if c.ArrowStart || c.ArrowEnd {
+		t.Errorf("after second 'a': arrows = (%v,%v), want none", c.ArrowStart, c.ArrowEnd)
+	}
 }

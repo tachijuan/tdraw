@@ -111,13 +111,13 @@ func TestAppGroupRealTerminalKeysEndToEnd(t *testing.T) {
 		t.Errorf("restored group did not move together: b.X = %d, want %d", got, bX+1)
 	}
 
-	// Ungroup with the key a real terminal sends for Shift+U: select one
-	// member and press "U".
+	// Ungroup with the key a real terminal sends for Shift+U: click one
+	// member — the click selects the whole group — and press "U".
 	m = sendKey(t, m, "escape")
 	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 8, 5)
 	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 8, 5)
-	if ids := m.sel.SelectedIDs(); len(ids) != 1 {
-		t.Fatalf("selected %d shapes after click, want 1", len(ids))
+	if ids := m.sel.SelectedIDs(); len(ids) != 2 {
+		t.Fatalf("selected %d shapes after clicking a group member, want 2 (the whole group)", len(ids))
 	}
 	m = sendKey(t, m, "U")
 	if len(m.doc.Groups) != 0 {
@@ -125,6 +125,63 @@ func TestAppGroupRealTerminalKeysEndToEnd(t *testing.T) {
 	}
 	if s := m.doc.GetShape(idA); s != nil && s.GroupID != "" {
 		t.Errorf("a GroupID = %q after ungroup, want empty", s.GroupID)
+	}
+}
+
+// TestAppClickGroupMemberSelectsWholeGroup verifies that clicking any member
+// of a group selects the entire group (all members come back selected, which
+// is what the renderer highlights), while clicking an ungrouped shape still
+// selects only that shape.
+func TestAppClickGroupMemberSelectsWholeGroup(t *testing.T) {
+	m := newApp(t)
+	a := drawRectAt(t, m, 2, 2, 8, 6)
+	b := drawRectAt(t, m, 14, 2, 20, 6)
+	c := drawRectAt(t, m, 26, 2, 32, 6)
+
+	m = sendKey(t, m, "v")
+	m = sendKey(t, m, "escape")
+
+	// Marquee-select all three shapes and group them.
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 1, 1)
+	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, 41, 9)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 41, 9)
+	if ids := m.sel.SelectedIDs(); len(ids) != 3 {
+		t.Fatalf("marquee selected %d shapes (%v), want 3", len(ids), ids)
+	}
+	m = sendKey(t, m, "G")
+	if len(m.doc.Groups) != 1 {
+		t.Fatalf("groups = %d after Shift+G, want 1", len(m.doc.Groups))
+	}
+
+	// Click member b: the whole group must come back selected.
+	m = sendKey(t, m, "escape")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 17, 4)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 17, 4)
+	ids := m.sel.SelectedIDs()
+	if len(ids) != 3 {
+		t.Fatalf("after clicking a group member: selected %d shapes (%v), want all 3", len(ids), ids)
+	}
+	for _, id := range []string{a.ID, b.ID, c.ID} {
+		found := false
+		for _, sid := range ids {
+			if sid == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("group member %s not selected after clicking another member", id)
+		}
+	}
+
+	// An ungrouped shape still selects alone.
+	d := drawRectAt(t, m, 2, 12, 8, 16)
+	m = sendKey(t, m, "v")
+	m = sendKey(t, m, "escape")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 5, 14)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 5, 14)
+	if ids := m.sel.SelectedIDs(); len(ids) != 1 || ids[0] != d.ID {
+		t.Fatalf("after clicking ungrouped shape: selected %v, want [%s]", ids, d.ID)
 	}
 }
 

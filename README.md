@@ -132,6 +132,10 @@ go test ./...
 2. Type; the banner previews live and re-renders on `Tab` (font cycle)
 3. `Enter` places it, `Esc` cancels; double-click it later to re-edit
 
+The composer is an ordinary text field: the arrow keys and `Home`/`End` move
+the caret, `Backspace`/`Del` cut at it, and pasted or quickly typed text is
+inserted whole, so a banner's spaces can be edited like any other character.
+
 ## Architecture
 
 ```

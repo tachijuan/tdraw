@@ -109,7 +109,8 @@ func (h *HelpOverlay) Render() string {
 		{"sh+click", "toggle in sel."},
 		{"click line", "select line"},
 		{"drag end", "re-attach"},
-		{"drag line", "re-route"},
+		{"dbl-click ln", "add waypoint"},
+		{"a", "cycle arrows"},
 		{"del", "delete"},
 		{"sh+G/sh+U", "group"},
 		{"sh+F", "focus mode"},
@@ -133,6 +134,7 @@ func (h *HelpOverlay) Render() string {
 		{"s", "conn. router"},
 		{"a", "arrows"},
 		{"tab", "figlet font"},
+		{"arrows", "figlet caret"},
 	}) + helpColumn("View", []entry{
 		{"arrows/pg", "scroll"},
 		{"home", "reset view"},

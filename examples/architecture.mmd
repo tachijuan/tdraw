@@ -1,0 +1,10 @@
+architecture
+  group edge(cloud)[Cloud Edge]
+  service gw(internet)[Gateway] in edge
+  service api(server)[Worker] in edge
+  service db(database)[Primary DB] in edge
+  service cache(disk)[KV Cache] in edge
+
+  gw:R --> L:api
+  api:B --> T:db
+  api:T --> B:cache

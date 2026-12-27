@@ -158,6 +158,49 @@ func TestParseShapesGrowToFitLongLabels(t *testing.T) {
 	}
 }
 
+// Shapes whose sides slant inwards give up columns to keep their text clear
+// of the outline; the parser must widen them so the label is not truncated.
+func TestParseTaperedLabelsAreNotTruncated(t *testing.T) {
+	doc := mustParse(t, `graph TD
+  A[/API Endpoint\]
+  B{{Cache Layer}}
+`)
+	for _, label := range []string{"API Endpoint", "Cache Layer"} {
+		s := shapeWithLabel(t, doc, label)
+		avail := s.InnerWidth() - 2*s.ContentInset()
+		if avail < s.TextWidth() {
+			t.Errorf("%q truncated: text area %d < label %d (box %dx%d)",
+				label, avail, s.TextWidth(), s.Width, s.Height)
+		}
+	}
+}
+
+// Within a layer, nodes are ordered to reduce edge crossings: children end
+// up near the parents that feed them, not in declaration order.
+func TestParseLayerOrderReducesCrossings(t *testing.T) {
+	doc := mustParse(t, `graph TD
+  A[alpha]
+  B[beta]
+  C[gamma]
+  D[delta]
+  A --> D
+  B --> C
+`)
+	alpha := shapeWithLabel(t, doc, "alpha")
+	beta := shapeWithLabel(t, doc, "beta")
+	gamma := shapeWithLabel(t, doc, "gamma")
+	delta := shapeWithLabel(t, doc, "delta")
+
+	// alpha is left of beta, so delta (fed by alpha) must sit left of gamma
+	// (fed by beta); the declaration order would have put them the other way.
+	if !(alpha.X < beta.X) {
+		t.Errorf("top layer not ordered: alpha.X = %d, beta.X = %d", alpha.X, beta.X)
+	}
+	if !(delta.X < gamma.X) {
+		t.Errorf("crossing not untangled: delta.X = %d, gamma.X = %d", delta.X, gamma.X)
+	}
+}
+
 func TestParseEdgeLabelsPipeForm(t *testing.T) {
 	doc := mustParse(t, "graph TD; A -->|yes| B;")
 
@@ -553,7 +596,6 @@ func TestParseMalformedInputDoesNotPanic(t *testing.T) {
 
 func TestParseUnsupportedDiagramType(t *testing.T) {
 	tests := []string{
-		"sequenceDiagram\n  Alice->>Bob: hi",
 		"classDiagram\n  Animal <|-- Dog",
 		"gantt\n  title Ops",
 		"pie title Pies\n  \"a\": 1",
