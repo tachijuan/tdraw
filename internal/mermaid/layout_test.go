@@ -138,8 +138,12 @@ func checkConnectorsResolve(t *testing.T, doc *model.Document, onShape bool) {
 			}
 			if onShape {
 				// A flowchart's points sit on the outline of the shape they
-				// belong to, on the side they declare.
+				// belong to, on the side they declare. Shapes whose sides slant
+				// inwards carry their left and right points on the drawn
+				// outline, inset row by row, so the expected column follows the
+				// point's own row.
 				cp := end.shape.Connections[end.point]
+				_, _, w, _ := end.shape.Bounds()
 				onSide := false
 				switch cp.Side {
 				case model.SideTop:
@@ -147,9 +151,9 @@ func checkConnectorsResolve(t *testing.T, doc *model.Document, onShape bool) {
 				case model.SideBottom:
 					onSide = y == end.shape.Y+end.shape.Height
 				case model.SideLeft:
-					onSide = x == end.shape.X
+					onSide = x == end.shape.X+end.shape.RowLeftInset(cp.OffsetY)
 				case model.SideRight:
-					onSide = x == end.shape.X+end.shape.Width
+					onSide = x == end.shape.X+w-end.shape.RowRightInset(cp.OffsetY)
 				}
 				if !onSide || x < end.shape.X || x > end.shape.X+end.shape.Width ||
 					y < end.shape.Y || y > end.shape.Y+end.shape.Height {
@@ -374,6 +378,93 @@ func TestLayoutLabelWrap(t *testing.T) {
 		if w := runewidthWidth(line); w > cellLabelWrap {
 			t.Errorf("line %q is %d cells, want at most %d", line, w, cellLabelWrap)
 		}
+	}
+}
+
+// TestLayoutBidirectionalEdgesStaySideBySide checks that a double-headed edge
+// carries no flow direction: it must not push its target a rank below its
+// source, so two nodes joined only by "<-->" stay on one row and the arrow is
+// drawn between them.
+func TestLayoutBidirectionalEdgesStaySideBySide(t *testing.T) {
+	doc := mustParse(t, `flowchart TD
+  Root --> A
+  Root --> B
+  A <==> B
+`)
+	a, b := shapeWithLabel(t, doc, "A"), shapeWithLabel(t, doc, "B")
+	if a.Y != b.Y {
+		t.Errorf("A is on row %d and B on row %d; a bidirectional edge must not rank them apart", a.Y, b.Y)
+	}
+	// The link itself survives with arrowheads at both ends.
+	found := false
+	for _, c := range doc.Connectors {
+		if (c.FromShape == a.ID && c.ToShape == b.ID) || (c.FromShape == b.ID && c.ToShape == a.ID) {
+			found = true
+			if !c.ArrowStart || !c.ArrowEnd {
+				t.Errorf("A<==>B should carry arrowheads at both ends: %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Error("the A<==>B link is missing")
+	}
+}
+
+// TestLayoutLongEdgesRunDownOneColumn checks that a multi-rank edge drops
+// straight down a single lane: the dummies the layout gave it all sit in the
+// same column, so the router is never asked to zigzag between them.
+func TestLayoutLongEdgesRunDownOneColumn(t *testing.T) {
+	doc := mustParse(t, `flowchart TD
+  A --> B
+  B --> C
+  C --> D
+  D --> E
+  E --> F
+  A --> F
+  A --> G
+  G --> F
+`)
+	// A->F spans every rank between; find it and check its lane.
+	a, f := shapeWithLabel(t, doc, "A"), shapeWithLabel(t, doc, "F")
+	var long *model.Connector
+	for i := range doc.Connectors {
+		if c := &doc.Connectors[i]; c.FromShape == a.ID && c.ToShape == f.ID {
+			long = c
+		}
+	}
+	if long == nil {
+		t.Fatal("the A->F edge is missing")
+	}
+	if len(long.Waypoints) < 2 {
+		t.Fatalf("an edge spanning five ranks got %d waypoints, want a lane", len(long.Waypoints))
+	}
+	for _, wp := range long.Waypoints[1:] {
+		if wp.X != long.Waypoints[0].X {
+			t.Errorf("the A->F lane zigzags: waypoint at x=%d after x=%d", wp.X, long.Waypoints[0].X)
+		}
+	}
+}
+
+// TestLayoutSampleFlowchartsAreSound parses every shipped example and checks
+// the structural invariants of a good drawing: no two node boxes on top of
+// each other and every connector attached to a point on its shapes' outlines.
+func TestLayoutSampleFlowchartsAreSound(t *testing.T) {
+	for _, name := range []string{
+		"mermaid-advanced", "mermaid-basic-flowchart", "mermaid-complex-system",
+		"mermaid-shapes", "mermaid-simple",
+	} {
+		t.Run(name, func(t *testing.T) {
+			src, err := os.ReadFile(filepath.Join("..", "..", "examples", name+".mmd"))
+			if err != nil {
+				t.Skipf("no example %s: %v", name, err)
+			}
+			doc, err := Parse(string(src))
+			if err != nil {
+				t.Fatalf("Parse failed: %v", err)
+			}
+			checkNoOverlap(t, doc)
+			checkConnectorsResolve(t, doc, true)
+		})
 	}
 }
 

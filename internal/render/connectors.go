@@ -67,7 +67,20 @@ func arrowHead(d connector.Dir) rune {
 //
 // A connector whose endpoint shape is missing (or whose connection point index
 // is out of range) is skipped rather than drawn to a guessed position.
+//
+// The endpoint shapes' outlines are computed so the connector can composite
+// cleanly against them: a route that ends on a shape's border merges a tee
+// into the border instead of overwriting it, and an arrowhead sits on the line
+// cell just outside the border rather than on the shape itself.
 func (r *Renderer) RenderConnector(buf *CellBuffer, conn *model.Connector, doc *model.Document) {
+	r.renderConnectorRoute(buf, conn, doc, true)
+}
+
+// renderConnectorRoute draws one connector's route and, when withLabel is
+// true, its label on top of it. RenderConnectors calls it with withLabel false
+// for every connector first and then draws the labels itself, so no route can
+// erode a label drawn earlier.
+func (r *Renderer) renderConnectorRoute(buf *CellBuffer, conn *model.Connector, doc *model.Document, withLabel bool) {
 	if r == nil || buf == nil || conn == nil || doc == nil {
 		return
 	}
@@ -75,26 +88,74 @@ func (r *Renderer) RenderConnector(buf *CellBuffer, conn *model.Connector, doc *
 	if path == nil {
 		return
 	}
-	fg := ""
-	if fromShape := doc.GetShape(conn.FromShape); fromShape != nil && fromShape.FGColor != "" {
-		fg = fromShape.FGColor
-	}
-	r.RenderConnectorPath(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, fg)
-	if conn.Label != "" {
+	fg := connectorColor(doc, conn)
+	r.drawRoute(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, fg,
+		r.shapeOutlineGlyphs(doc.GetShape(conn.FromShape)), r.shapeOutlineGlyphs(doc.GetShape(conn.ToShape)))
+	if withLabel && conn.Label != "" {
 		r.renderConnectorLabel(buf, path, conn.Label, fg)
 	}
+}
+
+// connectorColor returns the colour a connector draws in: the colour of its
+// source shape when it has one, the default connector colour otherwise.
+func connectorColor(doc *model.Document, conn *model.Connector) string {
+	if fromShape := doc.GetShape(conn.FromShape); fromShape != nil && fromShape.FGColor != "" {
+		return fromShape.FGColor
+	}
+	return ""
+}
+
+// shapeOutlineGlyphs renders a shape's border on its own and returns every cell
+// it paints, keyed by world coordinate. RenderConnector uses the map to tell a
+// shape's border apart from empty space when a route reaches the shape, so the
+// border glyph can be merged into a junction instead of being overwritten.
+//
+// renderBorder paints at the shape's world coordinates, so the throwaway buffer
+// is indexed by world coordinates too (Set clips whatever falls outside); it is
+// sized past the shape's far edge by the border's full height because a
+// parallelogram's slanted sides reach h-1 columns past its bounding box.
+func (r *Renderer) shapeOutlineGlyphs(shape *model.Shape) map[connector.Pt]rune {
+	if r == nil || shape == nil || shape.Hidden || shape.BorderStyle == model.BorderNone {
+		return nil
+	}
+	x0, y0, w, h := shape.Bounds()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	bw := x0 + w + h + 2
+	bh := y0 + h + h + 2
+	if bw < 1 {
+		bw = 1
+	}
+	if bh < 1 {
+		bh = 1
+	}
+	buf := NewCellBuffer(bw, bh)
+	r.renderBorder(buf, shape, "")
+	out := make(map[connector.Pt]rune)
+	for y := 0; y < buf.Height; y++ {
+		for x := 0; x < buf.Width; x++ {
+			c, _ := buf.Get(x, y)
+			if c.Blank() {
+				continue
+			}
+			out[connector.Pt{X: x, Y: y}] = c.Rune
+		}
+	}
+	return out
 }
 
 // labelRows is the number of blank rows left between a connector and its label.
 const labelRows = 1
 
-// renderConnectorLabel draws a connector's label centred over the middle of its
-// route, on the rows just above the line.
+// renderConnectorLabel draws a connector's label.
 //
-// The label is drawn over whatever else is there: a connector has no space of
-// its own to put text in, and a diagram that labels its links needs the text
-// more than it needs an empty row. Placing it above the line keeps the line
-// readable, which matters for a sequence diagram where the arrow is the point.
+// A single-line label sits INLINE on the route: the longest straight horizontal
+// run of the line is broken around the text (one blank cell on each side, the
+// way mermaid-ascii labels its edges), so the label reads as part of the
+// connector rather than as floating text. A multi-line label, or a route with
+// no horizontal run long enough to hold the text, falls back to stacking the
+// label above the middle of the route.
 func (r *Renderer) renderConnectorLabel(buf *CellBuffer, path []connector.Pt, label, fg string) {
 	cells, _ := expandPath(path)
 	if len(cells) < 2 {
@@ -103,10 +164,16 @@ func (r *Renderer) renderConnectorLabel(buf *CellBuffer, path []connector.Pt, la
 	if fg == "" {
 		fg = ColorConnector
 	}
-	mid := cells[len(cells)/2]
 	lines := strings.Split(label, "\n")
-	// The last line sits just above the connector and the rest stack upwards,
-	// so a multi-line label still reads top to bottom.
+	if len(lines) == 1 {
+		text := strings.TrimRight(lines[0], " \t")
+		if strings.TrimSpace(text) != "" && placeLabelInline(buf, cells, text, fg) {
+			return
+		}
+	}
+	// Fallback: the last line sits just above the connector and the rest stack
+	// upwards, so a multi-line label still reads top to bottom.
+	mid := cells[len(cells)/2]
 	for i, line := range lines {
 		line = strings.TrimRight(line, " \t")
 		if strings.TrimSpace(line) == "" {
@@ -118,6 +185,66 @@ func (r *Renderer) renderConnectorLabel(buf *CellBuffer, path []connector.Pt, la
 			buf.Set(startX+j, y, Cell{Rune: rn, FGColor: fg})
 		}
 	}
+}
+
+// placeLabelInline centres text on the longest straight horizontal run of a
+// route and breaks the line around it, returning false when no run is at least
+// two cells longer than the text (the caller then falls back to placing the
+// label above the line).
+//
+// A run is a maximal stretch of consecutive path cells that are straight
+// horizontal: their left and right neighbours are on the route and neither of
+// their vertical neighbours is. Corner, attachment and arrowhead cells are
+// therefore never part of a run.
+func placeLabelInline(buf *CellBuffer, cells []connector.Pt, text, fg string) bool {
+	onPath := make(map[connector.Pt]bool, len(cells))
+	for _, p := range cells {
+		onPath[p] = true
+	}
+	lw := runewidth.StringWidth(text)
+
+	// Find the longest straight run; ties go to the run nearest the route's
+	// middle, which is where a reader looks for the label.
+	bestStart, bestLen := -1, 0
+	mid := len(cells) / 2
+	for i := 0; i < len(cells); {
+		p := cells[i]
+		straight := onPath[connector.Pt{X: p.X - 1, Y: p.Y}] &&
+			onPath[connector.Pt{X: p.X + 1, Y: p.Y}] &&
+			!onPath[connector.Pt{X: p.X, Y: p.Y - 1}] &&
+			!onPath[connector.Pt{X: p.X, Y: p.Y + 1}]
+		if !straight {
+			i++
+			continue
+		}
+		start := i
+		for i < len(cells) && cells[i].Y == p.Y &&
+			onPath[connector.Pt{X: cells[i].X - 1, Y: p.Y}] &&
+			onPath[connector.Pt{X: cells[i].X + 1, Y: p.Y}] &&
+			!onPath[connector.Pt{X: cells[i].X, Y: p.Y - 1}] &&
+			!onPath[connector.Pt{X: cells[i].X, Y: p.Y + 1}] {
+			i++
+		}
+		runLen := i - start
+		nearer := (runLen > bestLen) ||
+			(runLen == bestLen && abs(mid-(start+runLen/2)) < abs(mid-(bestStart+bestLen/2)))
+		if nearer && runLen >= lw+2 {
+			bestStart, bestLen = start, runLen
+		}
+	}
+	if bestStart < 0 {
+		return false
+	}
+
+	y := cells[bestStart].Y
+	startX := cells[bestStart].X + (bestLen-lw)/2
+	// Break the line one cell on each side of the text, then draw the text.
+	buf.Set(startX-1, y, Cell{Rune: BlankRune})
+	buf.Set(startX+lw, y, Cell{Rune: BlankRune})
+	for j, rn := range []rune(text) {
+		buf.Set(startX+j, y, Cell{Rune: rn, FGColor: fg})
+	}
+	return true
 }
 
 // ConnectorPath computes the routed cell path of a connector, honouring any
@@ -143,6 +270,17 @@ func ConnectorPath(conn *model.Connector, doc *model.Document) []connector.Pt {
 		waypoints = append(waypoints, connector.Pt{X: wp.X, Y: wp.Y})
 	}
 
+	// Verbatim connectors (mermaid import) carry a layout engine's final
+	// orthogonal route: draw it through the waypoints as-is instead of
+	// re-routing around obstacles, which fragments the computed geometry.
+	if conn.Verbatim && len(waypoints) > 0 {
+		path := make([]connector.Pt, 0, len(waypoints)+2)
+		path = append(path, connector.Pt{X: fx, Y: fy})
+		path = append(path, waypoints...)
+		path = append(path, connector.Pt{X: tx, Y: ty})
+		return dedupeAdjacent(path)
+	}
+
 	return connector.RouteVia(
 		connector.Pt{X: fx, Y: fy},
 		waypoints,
@@ -159,7 +297,35 @@ func ConnectorPath(conn *model.Connector, doc *model.Document) []connector.Pt {
 // matching their neighbours, diagonal cells draw "/" or "\". Dashed and dotted
 // styles blank out part of the line; the two endpoints are always kept so an
 // arrowhead stays attached to the shape it points at.
+//
+// Without shape outlines the route cannot know where a shape's border is, so
+// cells are simply drawn over whatever is there; RenderConnector passes the
+// endpoint outlines and gets the composited result (tees at borders, arrowheads
+// on the line).
 func (r *Renderer) RenderConnectorPath(buf *CellBuffer, path []connector.Pt, style model.ConnectorStyle, arrowStart, arrowEnd bool, fg string) {
+	r.drawRoute(buf, path, style, arrowStart, arrowEnd, fg, nil, nil)
+}
+
+// RenderConnectorPathBetween draws an already-computed route composited
+// against the borders of its endpoint shapes, exactly like RenderConnector
+// does: callers that have the shapes at hand (the selection highlight, for
+// example) get clean tees where the route meets a border and arrowheads on the
+// line, instead of a route drawn over the shape. Either shape may be nil.
+func (r *Renderer) RenderConnectorPathBetween(buf *CellBuffer, path []connector.Pt, style model.ConnectorStyle, arrowStart, arrowEnd bool, fg string, fromShape, toShape *model.Shape) {
+	r.drawRoute(buf, path, style, arrowStart, arrowEnd, fg,
+		r.shapeOutlineGlyphs(fromShape), r.shapeOutlineGlyphs(toShape))
+}
+
+// drawRoute draws a computed route cell by cell.
+//
+// fromOutline and toOutline map the endpoint shapes' border cells to the glyph
+// drawn there (nil when unknown). A cell of the route that lands on a border
+// merges with the border glyph instead of overwriting it, so a line meeting a
+// box edge becomes a clean tee (┬ ┴ ├ ┤ ...) and two connectors crossing become
+// a cross (┼) rather than one erasing the other. An arrowhead whose route ends
+// on a border is drawn on the line cell just outside the border, never on the
+// shape itself.
+func (r *Renderer) drawRoute(buf *CellBuffer, path []connector.Pt, style model.ConnectorStyle, arrowStart, arrowEnd bool, fg string, fromOutline, toOutline map[connector.Pt]rune) {
 	if r == nil || buf == nil || len(path) < 2 {
 		return
 	}
@@ -191,17 +357,73 @@ func (r *Renderer) RenderConnectorPath(buf *CellBuffer, path []connector.Pt, sty
 		if i != 0 && i != last && !keepCell(i, last, style) {
 			continue
 		}
-		buf.Set(p.X, p.Y, Cell{Rune: connectorGlyph(p, onPath, diag[p]), FGColor: fg})
+		setLineCell(buf, p, connectorGlyph(p, onPath, diag[p]), armsOf(p, onPath), fg)
 	}
 
 	if arrowEnd {
-		// The head points the way the connector is travelling.
-		r.drawArrowHead(buf, cells[last], connector.Pt{X: cells[last].X - cells[last-1].X, Y: cells[last].Y - cells[last-1].Y}, fg)
+		// The head points the way the connector is travelling. When the route
+		// ends on the target's border, the head steps one cell back onto the
+		// line — still pointing at the border — so the border glyph (merged
+		// into a tee) survives.
+		if last >= 2 && toOutline[cells[last]] != 0 {
+			r.drawArrowHead(buf, cells[last-1],
+				connector.Pt{X: cells[last].X - cells[last-1].X, Y: cells[last].Y - cells[last-1].Y}, fg)
+		} else {
+			r.drawArrowHead(buf, cells[last],
+				connector.Pt{X: cells[last].X - cells[last-1].X, Y: cells[last].Y - cells[last-1].Y}, fg)
+		}
 	}
 	if arrowStart {
-		// The head at the start points back out of the line.
-		r.drawArrowHead(buf, cells[0], connector.Pt{X: cells[0].X - cells[1].X, Y: cells[0].Y - cells[1].Y}, fg)
+		// The head at the start points back out of the line; likewise one cell
+		// onto the line when the route starts on the source's border.
+		if fromOutline[cells[0]] != 0 {
+			r.drawArrowHead(buf, cells[1],
+				connector.Pt{X: cells[1].X - cells[0].X, Y: cells[1].Y - cells[0].Y}, fg)
+		} else {
+			r.drawArrowHead(buf, cells[0],
+				connector.Pt{X: cells[0].X - cells[1].X, Y: cells[0].Y - cells[1].Y}, fg)
+		}
 	}
+}
+
+// armsOf returns the set of orthogonal neighbours of p that the route occupies:
+// the arms this connector actually brings to the cell. A route's terminal cell
+// has a single arm (the stub pointing at its shape), which is why merges use
+// this rather than the axis the cell's glyph implies — a line ending on a
+// border must merge a tee, not a cross.
+func armsOf(p connector.Pt, onPath map[connector.Pt]bool) armMask {
+	var arms armMask
+	if onPath[connector.Pt{X: p.X, Y: p.Y - 1}] {
+		arms |= armUp
+	}
+	if onPath[connector.Pt{X: p.X, Y: p.Y + 1}] {
+		arms |= armDown
+	}
+	if onPath[connector.Pt{X: p.X - 1, Y: p.Y}] {
+		arms |= armLeft
+	}
+	if onPath[connector.Pt{X: p.X + 1, Y: p.Y}] {
+		arms |= armRight
+	}
+	return arms
+}
+
+// setLineCell draws one connector cell, merging with a line glyph that is
+// already there — another connector crossing this one, or a shape border the
+// route touches — so shared cells become clean junctions instead of overwrites.
+// arms is the set of neighbours this connector brings to the cell. A fill's
+// background colour survives under the line.
+func setLineCell(buf *CellBuffer, p connector.Pt, rn rune, arms armMask, fg string) {
+	cell := Cell{Rune: rn, FGColor: fg}
+	if existing, ok := buf.Get(p.X, p.Y); ok && !existing.Blank() {
+		if merged, ok := mergeLineGlyphs(existing.Rune, arms); ok {
+			cell.Rune = merged
+		}
+		if existing.Rune == BlankRune && existing.BGColor != "" {
+			cell.BGColor = existing.BGColor
+		}
+	}
+	buf.Set(p.X, p.Y, cell)
 }
 
 // expandPath walks a route one cell at a time and returns every cell it covers.
@@ -278,6 +500,40 @@ func dirOf(d connector.Pt) (connector.Dir, bool) {
 	}
 }
 
+// RouteArrowHead returns the cell the arrowhead at one end of a route is drawn
+// on, matching what drawRoute paints: the line cell adjacent to the shape's
+// border when the route ends on the border, the route's own end cell
+// otherwise. shape may be nil, in which case the end cell is returned. It
+// reports false when the route is too short or its end has no direction.
+func (r *Renderer) RouteArrowHead(path []connector.Pt, atStart bool, shape *model.Shape) (connector.Pt, bool) {
+	if len(path) < 2 {
+		return connector.Pt{}, false
+	}
+	var i int
+	var d connector.Pt
+	if atStart {
+		i = 0
+		d = connector.Pt{X: path[0].X - path[1].X, Y: path[0].Y - path[1].Y}
+	} else {
+		i = len(path) - 1
+		d = connector.Pt{X: path[i].X - path[i-1].X, Y: path[i].Y - path[i-1].Y}
+	}
+	if _, ok := dirOf(d); !ok {
+		return connector.Pt{}, false
+	}
+	if shape != nil {
+		if _, onBorder := r.shapeOutlineGlyphs(shape)[path[i]]; onBorder {
+			if atStart {
+				return path[1], true
+			}
+			if i >= 2 {
+				return path[i-1], true
+			}
+		}
+	}
+	return path[i], true
+}
+
 // ArrowHeadRune returns the arrowhead glyph for one end of a route: the head at
 // the start points back out of the line, the head at the end points along the
 // way the connector travels. It returns 0 when the route is shorter than two
@@ -342,12 +598,24 @@ func connectorGlyph(p connector.Pt, onPath map[connector.Pt]bool, diagonal rune)
 }
 
 // junctionGlyph maps the set of neighbouring path cells to a box-drawing rune,
-// or a pure-ASCII equivalent when ASCII-only mode is active.
+// or a pure-ASCII equivalent when ASCII-only mode is active. The three-arm and
+// four-arm cases must be tested before the two-arm ones: a cell with three
+// neighbours is a tee, not a straight line that happens to have an extra arm.
 func junctionGlyph(up, down, left, right bool) rune {
 	if model.ASCIIOnly() {
 		return asciiJunctionGlyph(up, down, left, right)
 	}
 	switch {
+	case up && down && left && right:
+		return '┼'
+	case up && down && right:
+		return '├'
+	case up && down && left:
+		return '┤'
+	case left && right && down:
+		return '┬'
+	case left && right && up:
+		return '┴'
 	case up && down:
 		return '│'
 	case left && right:
@@ -360,14 +628,6 @@ func junctionGlyph(up, down, left, right bool) rune {
 		return '┌'
 	case down && left:
 		return '┐'
-	case up && down && right:
-		return '├'
-	case up && down && left:
-		return '┤'
-	case left && right && down:
-		return '┬'
-	case left && right && up:
-		return '┴'
 	// A line that ends here (the anchor of a connector, or a cell a dashed
 	// style dropped its neighbour from) keeps the axis it runs along.
 	case left, right:
@@ -478,4 +738,153 @@ func routeStyleOf(rt model.ConnectorRouter) connector.RouteStyle {
 		return connector.RouteStaircase
 	}
 	return connector.RouteOrthogonal
+}
+
+// armMask is the set of neighbouring cells a line glyph connects to.
+type armMask uint8
+
+const (
+	armUp armMask = 1 << iota
+	armDown
+	armLeft
+	armRight
+)
+
+// glyphArms maps every box-drawing line and junction glyph — in the single,
+// double, heavy and rounded families — to the neighbours it connects, so two
+// glyphs sharing a cell can be merged into the glyph that connects to all of
+// their neighbours. Glyphs that are not lines (arrowheads, text, dots) are
+// absent: those cells are overwritten instead.
+func glyphArms(rn rune) (armMask, bool) {
+	switch rn {
+	// Straight lines.
+	case '─', '━', '═', '-', '|':
+		if rn == '|' {
+			return armUp | armDown, true
+		}
+		return armLeft | armRight, true
+	case '│', '┃', '║':
+		return armUp | armDown, true
+	// Corners, including the rounded family used by the cylinder caps.
+	case '┌', '┏', '╔', '╭':
+		return armDown | armRight, true
+	case '┐', '┓', '╗', '╮':
+		return armDown | armLeft, true
+	case '└', '┗', '╚', '╰':
+		return armUp | armRight, true
+	case '┘', '┛', '╝', '╯':
+		return armUp | armLeft, true
+	// Tees.
+	case '├', '┣', '╠':
+		return armUp | armDown | armRight, true
+	case '┤', '┫', '╣':
+		return armUp | armDown | armLeft, true
+	case '┬', '┳', '╦':
+		return armLeft | armRight | armDown, true
+	case '┴', '┻', '╩':
+		return armLeft | armRight | armUp, true
+	case '┼', '╋', '╬':
+		return armUp | armDown | armLeft | armRight, true
+	case '+':
+		return armUp | armDown | armLeft | armRight, true
+	}
+	return 0, false
+}
+
+// isDouble reports whether rn belongs to the double-line family, isHeavy the
+// heavy-line one: the merged glyph keeps the heavier of its two sources' looks.
+func isDouble(rn rune) bool {
+	switch rn {
+	case '═', '║', '╔', '╗', '╚', '╝', '╠', '╣', '╦', '╩', '╬':
+		return true
+	}
+	return false
+}
+
+func isHeavy(rn rune) bool {
+	switch rn {
+	case '━', '┃', '┏', '┓', '┗', '┛', '┣', '┫', '┳', '┻', '╋':
+		return true
+	}
+	return false
+}
+
+// glyphForArms returns the box-drawing glyph connecting the given arms in the
+// requested weight family, and false when no glyph covers the set.
+func glyphForArms(arms armMask, double, heavy bool) (rune, bool) {
+	if model.ASCIIOnly() {
+		return asciiJunctionGlyph(arms&armUp != 0, arms&armDown != 0, arms&armLeft != 0, arms&armRight != 0), true
+	}
+	table := map[armMask]rune{
+		armLeft | armRight:                   '─',
+		armUp | armDown:                      '│',
+		armDown | armRight:                   '┌',
+		armDown | armLeft:                    '┐',
+		armUp | armRight:                     '└',
+		armUp | armLeft:                      '┘',
+		armUp | armDown | armRight:           '├',
+		armUp | armDown | armLeft:            '┤',
+		armLeft | armRight | armDown:         '┬',
+		armLeft | armRight | armUp:           '┴',
+		armUp | armDown | armLeft | armRight: '┼',
+	}
+	if double {
+		table[armLeft|armRight] = '═'
+		table[armUp|armDown] = '║'
+		table[armDown|armRight] = '╔'
+		table[armDown|armLeft] = '╗'
+		table[armUp|armRight] = '╚'
+		table[armUp|armLeft] = '╝'
+		table[armUp|armDown|armRight] = '╠'
+		table[armUp|armDown|armLeft] = '╣'
+		table[armLeft|armRight|armDown] = '╦'
+		table[armLeft|armRight|armUp] = '╩'
+		table[armUp|armDown|armLeft|armRight] = '╬'
+	} else if heavy {
+		table[armLeft|armRight] = '━'
+		table[armUp|armDown] = '┃'
+		table[armDown|armRight] = '┏'
+		table[armDown|armLeft] = '┓'
+		table[armUp|armRight] = '┗'
+		table[armUp|armLeft] = '┛'
+		table[armUp|armDown|armRight] = '┣'
+		table[armUp|armDown|armLeft] = '┫'
+		table[armLeft|armRight|armDown] = '┳'
+		table[armLeft|armRight|armUp] = '┻'
+		table[armUp|armDown|armLeft|armRight] = '╋'
+	}
+	rn, ok := table[arms]
+	return rn, ok
+}
+
+// mergeLineGlyphs combines the arms of a glyph already in a cell with the arms
+// a connector brings to it into the single glyph connecting to all of their
+// neighbours: a route meeting a box border becomes a tee, two routes crossing
+// become a cross. It reports false when the existing glyph is not a line glyph,
+// leaving the caller to overwrite.
+func mergeLineGlyphs(existing rune, arms armMask) (rune, bool) {
+	eg, ok := glyphArms(existing)
+	if !ok {
+		return 0, false
+	}
+	double := isDouble(existing)
+	heavy := !double && isHeavy(existing)
+	return glyphForArms(eg|arms, double, heavy)
+}
+
+// dedupeAdjacent removes consecutive duplicate points from a path so a verbatim
+// route whose endpoints coincide with a waypoint does not draw a zero-length
+// segment.
+func dedupeAdjacent(path []connector.Pt) []connector.Pt {
+	if len(path) == 0 {
+		return nil
+	}
+	out := make([]connector.Pt, 0, len(path))
+	out = append(out, path[0])
+	for _, p := range path[1:] {
+		if p != out[len(out)-1] {
+			out = append(out, p)
+		}
+	}
+	return out
 }

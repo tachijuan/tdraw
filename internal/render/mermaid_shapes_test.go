@@ -80,22 +80,23 @@ func TestCylinderHasCapsAndStraightSides(t *testing.T) {
 		return -1
 	}
 
-	// The cap rows are one cell narrower than the body: their first drawn cell
-	// is not at column 0.
-	if first := runeIndex(lines[0], "╭"); first != 1 {
-		t.Errorf("top cap does not start one cell in (col %d):\n%s", first, strings.Join(lines, "\n"))
+	// The cylinder is one shape: a rounded cap, straight sides and a rounded
+	// cap, with the caps spanning the full width so their ends sit directly on
+	// the side columns — no inner box row colliding with the caps.
+	if first := runeIndex(lines[0], "╭"); first != 0 {
+		t.Errorf("top cap does not start at column 0 (col %d):\n%s", first, strings.Join(lines, "\n"))
 	}
-	if last := runeLastIndex(lines[0], "╮"); last != 12 {
-		t.Errorf("top cap does not end one cell in (col %d):\n%s", last, strings.Join(lines, "\n"))
+	if last := runeLastIndex(lines[0], "╮"); last != 13 {
+		t.Errorf("top cap does not end at column 13 (col %d):\n%s", last, strings.Join(lines, "\n"))
 	}
-	// The middle rows are the straight sides of the box.
-	for row := 2; row <= 4; row++ {
+	// The middle rows are the straight sides of the cylinder.
+	for row := 1; row <= 5; row++ {
 		if runeIndex(lines[row], "│") != 0 || runeLastIndex(lines[row], "│") != 13 {
 			t.Errorf("row %d is not a straight side: %q", row, lines[row])
 		}
 	}
 	// The bottom cap mirrors the top one.
-	if runeIndex(lines[6], "╰") != 1 || runeLastIndex(lines[6], "╯") != 12 {
+	if runeIndex(lines[6], "╰") != 0 || runeLastIndex(lines[6], "╯") != 13 {
 		t.Errorf("bottom cap is not the mirror of the top:\n%s", strings.Join(lines, "\n"))
 	}
 }

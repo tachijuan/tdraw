@@ -28,9 +28,11 @@ func TestRenderConnectorStraight(t *testing.T) {
 	NewRenderer().RenderDocument(buf, doc, nil)
 	NewRenderer().RenderConnectors(buf, doc)
 
+	// The arrowhead sits on the line, one cell short of the target's border,
+	// and the border keeps its glyph as a clean tee (┤).
 	want := []string{
 		"┌─┐    ┌─┐",
-		"│ │────▶ │",
+		"│ │───▶┤ │",
 		"└─┘    └─┘",
 	}
 	checkLines(t, buf, want)
@@ -49,9 +51,15 @@ func TestRenderConnectorArrowAtStart(t *testing.T) {
 	if c.Rune != '◀' {
 		t.Errorf("start cell = %q, want ◀", c.Rune)
 	}
-	c, _ = buf.Get(7, 1)
+	// The end arrowhead sits on the line one cell short of the target's
+	// border; the border cell itself keeps a line glyph.
+	c, _ = buf.Get(6, 1)
 	if c.Rune != '▶' {
-		t.Errorf("end cell = %q, want ▶", c.Rune)
+		t.Errorf("end-of-line cell = %q, want ▶", c.Rune)
+	}
+	c, _ = buf.Get(7, 1)
+	if c.Rune != '─' {
+		t.Errorf("border cell = %q, want ─", c.Rune)
 	}
 }
 
@@ -122,9 +130,14 @@ func TestRenderConnectorVerticalArrow(t *testing.T) {
 			t.Errorf("cell (1,%d) = %q, want │ or ▼", y, c.Rune)
 		}
 	}
-	c, _ := buf.Get(1, 6)
+	// The arrowhead sits on the line, one cell above the target's border.
+	c, _ := buf.Get(1, 5)
 	if c.Rune != '▼' {
-		t.Errorf("end cell = %q, want ▼", c.Rune)
+		t.Errorf("end-of-line cell = %q, want ▼", c.Rune)
+	}
+	c, _ = buf.Get(1, 6)
+	if c.Rune != '│' {
+		t.Errorf("border cell = %q, want │", c.Rune)
 	}
 }
 
@@ -224,9 +237,11 @@ func TestRenderConnectorFollowsMovedShape(t *testing.T) {
 	if beforeLine == afterLine {
 		t.Errorf("connector did not follow the moved shape:\n%q\n%q", beforeLine, afterLine)
 	}
-	c, _ := after.Get(13, 1)
+	// The arrowhead sits on the line one cell short of the moved shape's
+	// border, not on the border itself.
+	c, _ := after.Get(12, 1)
 	if c.Rune != '▶' {
-		t.Errorf("arrow after moving = %q at (13,1), want ▶", c.Rune)
+		t.Errorf("arrow after moving = %q at (12,1), want ▶", c.Rune)
 	}
 }
 
@@ -462,21 +477,52 @@ func TestRenderConnectorLabel(t *testing.T) {
 	buf := NewCellBuffer(10, 3)
 	NewRenderer().RenderConnectors(buf, doc)
 
-	// The label sits centred over the middle of the route, on the row above it:
-	// the path runs through (3,1)..(7,1), so its midpoint is (5,1), "yes" spans
-	// (4,0)-(6,0) and the line itself stays unbroken.
+	// The route's straight horizontal run is only three cells wide — too short
+	// to hold "yes" with a blank cell on each side — so the label falls back to
+	// the row above the line, centred on the route's midpoint (5,1).
 	for x, want := range map[int]rune{4: 'y', 5: 'e', 6: 's'} {
 		c, _ := buf.Get(x, 0)
 		if c.Rune != want {
 			t.Errorf("cell (%d,0) = %q, want %q\nfull buffer:\n%s", x, c.Rune, want, buf.ToText())
 		}
 	}
-	if !strings.Contains(buf.ToLines()[1], "────") {
-		t.Errorf("the labelled line was overwritten:\n%s", buf.ToText())
+	// The line itself stays unbroken: the arrowhead sits on it, the border cell
+	// keeps a line glyph.
+	if line := buf.ToLines()[1]; line != "   ───▶─" {
+		t.Errorf("the labelled line was mangled: %q\n%s", line, buf.ToText())
 	}
 	// The label text is present in the rendered document.
 	if !strings.Contains(buf.ToText(), "yes") {
 		t.Errorf("label missing from render:\n%s", buf.ToText())
+	}
+}
+
+// TestRenderConnectorLabelInline checks that a label on a long horizontal run
+// is placed INLINE on the line, breaking it with a blank cell on each side,
+// the way mermaid-ascii labels its edges.
+func TestRenderConnectorLabelInline(t *testing.T) {
+	doc := model.NewDocument()
+	a := model.NewShape(model.ShapeRect, 0, 0, 3, 3)
+	b := model.NewShape(model.ShapeRect, 14, 0, 3, 3)
+	doc.AddShape(a)
+	doc.AddShape(b)
+	conn := model.NewConnector(a.ID, 1, b.ID, 3) // right -> left
+	conn.Label = "yes"
+	doc.AddConnector(conn)
+
+	buf := NewCellBuffer(18, 3)
+	NewRenderer().RenderDocument(buf, doc, nil)
+	NewRenderer().RenderConnectors(buf, doc)
+
+	line := buf.ToLines()[1]
+	// "yes" sits on the line's own row, with a blank cell breaking the line on
+	// each side of it.
+	if !strings.Contains(line, " yes ") {
+		t.Errorf("label is not inline on the line: %q\n%s", line, buf.ToText())
+	}
+	// Nothing was written above the line.
+	if above := buf.ToLines()[0]; strings.Contains(above, "yes") {
+		t.Errorf("row above the line carries the label: %q\n%s", above, buf.ToText())
 	}
 }
 
@@ -488,9 +534,10 @@ func TestRenderConnectorNoLabelLeavesLineIntact(t *testing.T) {
 	buf := NewCellBuffer(10, 3)
 	NewRenderer().RenderConnectors(buf, doc)
 
-	// Without a label the line runs unbroken between the boxes.
+	// Without a label the line runs unbroken between the boxes: the arrowhead
+	// sits on the line and the border cell keeps its glyph.
 	line := buf.ToLines()[1]
-	if !strings.Contains(line, "────") {
-		t.Errorf("line between boxes broken without a label: %q", line)
+	if line != "   ───▶─" {
+		t.Errorf("line between boxes mangled without a label: %q", line)
 	}
 }

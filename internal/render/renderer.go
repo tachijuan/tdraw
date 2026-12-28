@@ -69,12 +69,28 @@ func (r *Renderer) RenderDocument(buf *CellBuffer, doc *model.Document, selected
 //
 // Routes are recomputed from the current shape positions on every call, so a
 // connector follows its shapes as soon as they move.
+//
+// The draw happens in two passes: every route first, then every label. A label
+// drawn with its own route would be eroded by any route that happens to be
+// drawn after it, and a diagram's edge labels matter more than the line cell
+// underneath one.
 func (r *Renderer) RenderConnectors(buf *CellBuffer, doc *model.Document) {
 	if r == nil || buf == nil || doc == nil {
 		return
 	}
 	for i := range doc.Connectors {
-		r.RenderConnector(buf, &doc.Connectors[i], doc)
+		r.renderConnectorRoute(buf, &doc.Connectors[i], doc, false)
+	}
+	for i := range doc.Connectors {
+		c := &doc.Connectors[i]
+		if c.Label == "" {
+			continue
+		}
+		path := ConnectorPath(c, doc)
+		if path == nil {
+			continue
+		}
+		r.renderConnectorLabel(buf, path, c.Label, connectorColor(doc, c))
 	}
 }
 

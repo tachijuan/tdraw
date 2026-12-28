@@ -106,48 +106,44 @@ func renderRectOutline(x0, y0, w, h int, bc [6]rune, put func(int, int, rune)) {
 // renderSubroutineOutline draws a box with a pair of vertical bars one cell
 // inside each side, the ASCII spelling of Mermaid's [[subroutine]] node:
 //
-//	┌──┬──────┬──┐
-//	│  ║ text ║  │
-//	└──┴──────┴──┘
+//	┌──────────────┐
+//	│║   text   ║│
+//	└──────────────┘
+//
+// The bars stay clear of the top and bottom edges: a connector attaching to an
+// edge finds a clean border to merge its tee into instead of a junction that
+// already carries the bars' meaning.
 func renderSubroutineOutline(x0, y0, w, h int, bc [6]rune, put func(int, int, rune)) {
 	renderRectOutline(x0, y0, w, h, bc, put)
 
 	bar := asciiGlyph('║', '|')
-	topJoin := asciiGlyph('┬', '+')
-	botJoin := asciiGlyph('┴', '+')
 	l, r := x0+1, x0+w-2
-
-	// The bars are joined to the top and bottom edges so they read as one
-	// bracket on each side rather than as floating marks.
-	put(l, y0, topJoin)
-	put(r, y0, topJoin)
-	put(l, y0+h-1, botJoin)
-	put(r, y0+h-1, botJoin)
 	for y := y0 + 1; y < y0+h-1; y++ {
 		put(l, y, bar)
 		put(r, y, bar)
 	}
 }
 
-// renderCylinderOutline draws a database: a straight-sided cylinder with a
-// rounded cap on the top and the bottom row.
+// renderCylinderOutline draws a database: a rounded cap, straight sides and a
+// rounded cap, one shape and no more:
 //
 //	╭──────────╮
-//	┌┴────────┴┐
 //	│          │
-//	└┬────────┬┘
 //	╰──────────╯
+//
+// The caps are always rounded — that is what makes the shape read as a
+// cylinder — and span the full width of the bounding box so the cap ends sit
+// directly on the side columns. The sides follow the shape's border style. A
+// connector attaching to the top or bottom cap merges a clean tee into it;
+// there is no inner box row left to collide with.
 func renderCylinderOutline(x0, y0, w, h int, bc [6]rune, put func(int, int, rune)) {
-	// The caps are always rounded: that is what makes the shape read as a
-	// cylinder, and it is what the shape's border style decides the straight
-	// sides from.
 	cap := model.BorderChars(model.BorderRounded)
-	l, r := x0+1, x0+w-2 // the columns the caps end on
+	vert := bc[5]
 
 	capRow := func(y int, left, right rune) {
-		put(l, y, left)
-		put(r, y, right)
-		for x := l + 1; x < r; x++ {
+		put(x0, y, left)
+		put(x0+w-1, y, right)
+		for x := x0 + 1; x < x0+w-1; x++ {
 			put(x, y, cap[4])
 		}
 	}
@@ -157,21 +153,9 @@ func renderCylinderOutline(x0, y0, w, h int, bc [6]rune, put func(int, int, rune
 		capRow(y0+1, cap[2], cap[3])
 		return
 	}
-	if h == 3 {
-		put(l, y0+1, cap[5])
-		put(r, y0+1, cap[5])
-		capRow(y0+2, cap[2], cap[3])
-		return
-	}
-
-	// The body is a box whose top and bottom edges are joined to the caps.
-	topJoin := asciiGlyph('┴', '+')
-	botJoin := asciiGlyph('┬', '+')
-	renderRectEdge(x0, y0+1, w, bc[0], bc[1], bc[4], topJoin, l, r, put)
-	renderRectEdge(x0, y0+h-2, w, bc[2], bc[3], bc[4], botJoin, l, r, put)
-	for y := y0 + 2; y < y0+h-2; y++ {
-		put(x0, y, bc[5])
-		put(x0+w-1, y, bc[5])
+	for y := y0 + 1; y < y0+h-1; y++ {
+		put(x0, y, vert)
+		put(x0+w-1, y, vert)
 	}
 	capRow(y0+h-1, cap[2], cap[3])
 }
@@ -255,7 +239,11 @@ func renderInsetEdge(x0, y int, w int, left, right, horiz rune, inset int, put f
 // '/' and '\' so all four sides read as diagonals; the interior is left empty
 // so the shape is an outline, not a solid block.
 func renderDiamondOutline(x0, y0, w, h int, horiz rune, put func(int, int, rune)) {
-	cx := x0 + (w-1)/2
+	// The centre column is w/2, not (w-1)/2: for an even width that is the
+	// column the shape's top and bottom connection points sit on, so a
+	// connector meets the vertex instead of landing one cell beside it. For
+	// an odd width the two expressions agree.
+	cx := x0 + w/2
 	maxHalf := (w - 1) / 2
 
 	for row := 0; row < h; row++ {
@@ -301,7 +289,10 @@ func renderDiamondOutline(x0, y0, w, h int, horiz rune, put func(int, int, rune)
 //	|       |
 //	 \_____/
 func renderEllipseOutline(x0, y0, w, h int, put func(int, int, rune)) {
-	cx := x0 + (w-1)/2
+	// w/2 keeps the tip caps centred on the column the top and bottom
+	// connection points use, so a connector meets the cap instead of landing
+	// beside it on an even width.
+	cx := x0 + w/2
 	halfW := float64(w-1) / 2
 
 	halfAt := func(row int) int {
@@ -313,9 +304,26 @@ func renderEllipseOutline(x0, y0, w, h int, put func(int, int, rune)) {
 		return int(math.Round(halfW * math.Sqrt(v)))
 	}
 
-	capW := w / 5
-	if capW < 1 {
-		capW = 1
+	fallbackCap := w / 5
+	if fallbackCap < 1 {
+		fallbackCap = 1
+	}
+
+	// capHalf returns the half-width of the horizontal cap drawn on a tip row:
+	// as wide as the nearest row that has a real edge, so the cap ends sit
+	// directly above (or below) the slanted sides instead of floating over a
+	// gap. The old fixed-width cap made the circle read as a hexagon.
+	capHalf := func(tipRow int) int {
+		step := 1
+		if 2*tipRow >= h-1 {
+			step = -1
+		}
+		for r := tipRow + step; r >= 0 && r < h; r += step {
+			if hh := halfAt(r); hh > 0 {
+				return hh
+			}
+		}
+		return fallbackCap / 2
 	}
 
 	prevHalf := -1
@@ -324,9 +332,13 @@ func renderEllipseOutline(x0, y0, w, h int, put func(int, int, rune)) {
 		y := y0 + row
 
 		if half <= 0 {
-			// Tip row: a short horizontal cap.
-			for x := cx - capW/2; x <= cx+capW/2; x++ {
-				put(x, y, '-')
+			// Tip row: a horizontal cap that meets the slanted sides. The cap
+			// uses the box-drawing horizontal so a connector merging a tee
+			// into it blends with the cap instead of clashing with it.
+			ch := capHalf(row)
+			capChar := asciiGlyph('─', '-')
+			for x := cx - ch; x <= cx+ch; x++ {
+				put(x, y, capChar)
 			}
 			prevHalf = -1
 			continue

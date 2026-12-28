@@ -707,7 +707,14 @@ func (p *parser) layoutAndBuild() {
 		shapes[i] = p.buildShape(n)
 	}
 
+	// The layout runs in a fixed order: rank, order and place the nodes across
+	// the flow axis, spread the edge ports (so straight edges can be recognised
+	// by the columns they land on), measure the rank gaps, place the nodes along
+	// the flow axis, then route every edge through its track, lane or dummy
+	// column.
 	l := p.buildLayered(shapes)
+	l.spreadPorts(shapes)
+	l.sizeGaps()
 	l.position(shapes)
 	l.routeEdges(shapes)
 
@@ -727,6 +734,10 @@ func (p *parser) layoutAndBuild() {
 		c.Label = e.label
 		if pts := l.waypoints(ei, from, to); len(pts) > 0 {
 			c.Waypoints = pts
+			// The layout engine already produced the final orthogonal route;
+			// the renderer must draw it verbatim rather than re-route it around
+			// obstacles, which fragments the computed geometry.
+			c.Verbatim = true
 		}
 		p.doc.AddConnector(c)
 	}

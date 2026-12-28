@@ -95,6 +95,9 @@ type gnode struct {
 // layered is a flowchart's ranked and ordered layout graph.
 type layered struct {
 	p *parser
+	// shapes[i] is the tdraw shape of node i, kept so the routing passes can
+	// read the world position a connection point lands on.
+	shapes []*model.Shape
 	// nodes holds every real node followed by the dummies.
 	nodes  []*gnode
 	byReal map[int]int
@@ -110,6 +113,10 @@ type layered struct {
 	// trackOf[e] is the world coordinate along the main axis of the horizontal
 	// run edge e makes inside its rank gap, or -1 when it needs no track.
 	trackOf []int
+	// primShift converts a layout-space primary coordinate to its world
+	// coordinate (position normalises the graph onto the canvas with
+	// world = layout - minPrim + cellMargin).
+	primShift int
 	// laneOf[e] is the cross coordinate of the side lane edge e runs along, or
 	// -1 when the edge does not need one.
 	laneOf []int
@@ -121,10 +128,14 @@ type layered struct {
 }
 
 // buildLayered ranks the graph, inserts a dummy for every rank an edge spans
-// beyond the first, orders every rank and measures the rank gaps.
+// beyond the first, orders every rank and places the nodes across the axis the
+// layout flows along. The rank gaps are measured afterwards, once the ports are
+// known: sizeGaps, spreadPorts, position and routeEdges run in that order from
+// layoutAndBuild.
 func (p *parser) buildLayered(shapes []*model.Shape) *layered {
 	l := &layered{
 		p:       p,
+		shapes:  shapes,
 		byReal:  make(map[int]int, len(shapes)),
 		trackOf: make([]int, len(p.edges)),
 		laneOf:  make([]int, len(p.edges)),
@@ -159,20 +170,31 @@ func (p *parser) buildLayered(shapes []*model.Shape) *layered {
 	// The ranks have to exist before the ordering pass can reorder them.
 	l.ranksOf()
 	l.order()
-	l.sizeGaps()
+	l.placeCross(shapes)
 	return l
 }
 
 // rankOf assigns every real node a rank: the longest path from a root, so every
 // edge points from a lower rank to a higher one. Nodes caught in a cycle never
 // settle and are parked just below the deepest node pointing at them.
+//
+// A bidirectional edge ("A <--> B") carries no flow direction, so it does not
+// push its target a rank below its source: the two nodes stay side by side and
+// the double arrow is drawn between them. A node reached only through
+// bidirectional edges never settles either, and the parking pass below places
+// it below its neighbour instead.
 func (p *parser) rankOf() []int {
 	n := len(p.nodes)
 	indeg := make([]int, n)
 	preds := make([][]int, n)
+	allPreds := make([][]int, n)
 	succs := make([][]int, n)
 	for _, e := range p.edges {
 		if e.from == e.to {
+			continue
+		}
+		allPreds[e.to] = append(allPreds[e.to], e.from)
+		if e.arrowStart && e.arrowEnd {
 			continue
 		}
 		succs[e.from] = append(succs[e.from], e.to)
@@ -205,7 +227,15 @@ func (p *parser) rankOf() []int {
 		if settled[i] {
 			continue
 		}
-		for _, u := range preds[i] {
+		// A node with directed predecessors is caught in a cycle or downstream
+		// of one; it parks below them as before. A node whose only link is a
+		// bidirectional edge parks below that neighbour instead — the one
+		// constraint the double arrow does carry.
+		ps := preds[i]
+		if len(ps) == 0 {
+			ps = allPreds[i]
+		}
+		for _, u := range ps {
 			if depth[i] < depth[u]+1 {
 				depth[i] = depth[u] + 1
 			}
@@ -380,13 +410,22 @@ func (l *layered) sortRank(r int, pos []int, adj [][]int) {
 // max(rankSep, 2*trackMargin + (tracks-1)*trackPitch); the same formula is used
 // here, plus one row for a label the gap has to carry (tdraw draws a connector's
 // label over the line, where mermaid gives the label a rank of its own).
+//
+// It runs after the ports are spread, so straight() can see the columns the
+// ports actually sit on: an edge whose ends line up drops straight through the
+// gap and costs the gap nothing.
 func (l *layered) sizeGaps() {
 	l.gapRows = make([]int, max(len(l.ranks)-1, 0))
 	crossing := make([][]int, len(l.gapRows))
 	for ei, chain := range l.chains {
 		// Only an edge that goes straight from one rank to the next needs a
-		// track in the gap; a long edge runs down the lanes its dummies mark.
+		// track in the gap; a long edge runs down the lanes its dummies mark,
+		// and two nodes of one rank are joined along their facing sides.
 		if len(chain) != 2 {
+			continue
+		}
+		e := l.p.edges[ei]
+		if l.nodes[l.byReal[e.from]].rank == l.nodes[l.byReal[e.to]].rank {
 			continue
 		}
 		r := l.nodes[chain[0]].rank
@@ -417,15 +456,154 @@ func (l *layered) sizeGaps() {
 }
 
 // straight reports whether an edge's two ends share a column, so it can run
-// straight down its rank gap without a track of its own.
+// straight down its rank gap without a track of its own. The ports have to be
+// assigned first: an edge is straight when the point it leaves and the point it
+// arrives at already line up on the axis the layout flows across.
 func (l *layered) straight(ei int) bool {
 	e := l.p.edges[ei]
-	return e.from == e.to || l.byReal[e.from] == l.byReal[e.to]
+	if e.from == e.to {
+		return true
+	}
+	fp, tp := l.ports[ei][0], l.ports[ei][1]
+	if fp < 0 || tp < 0 || fp >= len(l.shapes[e.from].Connections) ||
+		tp >= len(l.shapes[e.to].Connections) {
+		return false
+	}
+	fx, fy := l.shapes[e.from].ConnectionPointWorldPos(fp)
+	tx, ty := l.shapes[e.to].ConnectionPointWorldPos(tp)
+	if l.p.dir.vertical() {
+		return fx == tx
+	}
+	return fy == ty
 }
 
-// position lays the graph out: one band per rank along the primary axis, nodes
-// spread across the cross axis within their band, and every rank gap left tall
-// enough for the tracks it carries.
+// placeCross lays every rank out across the axis the layout flows along: the
+// nodes of one rank side by side, each rank centred on the cross axis. The
+// result is normalised to world coordinates — dummies included, so a long edge
+// can route down the column its dummy was given — and written to the shape's
+// cross-axis coordinate. The primary axis is placed by position once the rank
+// gaps are known.
+//
+// Cross positions never depend on the rank gaps, which is what lets the ports
+// be spread and the gaps measured before the graph is placed along the primary
+// axis.
+func (l *layered) placeCross(shapes []*model.Shape) {
+	for _, rank := range l.ranks {
+		// A rank's row is its nodes side by side. Dummies hold a slot but no
+		// width, so the space they leave is a node gap rather than a box.
+		rowWidth := 0
+		for _, gi := range rank {
+			rowWidth += l.nodes[gi].w
+		}
+		if len(rank) > 1 {
+			rowWidth += cellNodeSep * (len(rank) - 1)
+		}
+		offset := -rowWidth / 2
+		for _, gi := range rank {
+			g := l.nodes[gi]
+			g.cross = offset
+			offset += g.w + cellNodeSep
+		}
+	}
+
+	// A graph laid out bottom-up or right-to-left is mirrored onto the canvas by
+	// flipping the coordinate its main axis runs along (and, with it, the cross
+	// axis, so the drawing is not upside down).
+	if l.p.dir.primaryNegated() {
+		for _, g := range l.nodes {
+			g.cross = -g.cross - g.w
+		}
+	}
+	minCross := maxInt
+	for _, g := range l.nodes {
+		if g.real < 0 {
+			continue
+		}
+		if g.cross < minCross {
+			minCross = g.cross
+		}
+	}
+	vertical := l.p.dir.vertical()
+	for _, g := range l.nodes {
+		g.cross = g.cross - minCross + cellMargin
+	}
+	for i, s := range shapes {
+		g := l.nodes[l.byReal[i]]
+		if vertical {
+			s.X = g.cross
+		} else {
+			s.Y = g.cross
+		}
+	}
+	l.alignLanes()
+}
+
+// alignLanes pulls the dummies of every multi-rank edge onto one column, so the
+// edge drops straight down its lane instead of zigzagging between the slots its
+// dummies happened to hold in each rank. The slot nearest the source is
+// preferred; a column that would run through a node further down the graph is
+// rejected in favour of one that stays clear, so the lane the router is asked
+// to draw is one it can actually follow.
+func (l *layered) alignLanes() {
+	for _, chain := range l.chains {
+		if len(chain) <= 2 {
+			continue
+		}
+		dummies := chain[1 : len(chain)-1]
+		src, tgt := l.nodes[chain[0]], l.nodes[chain[len(chain)-1]]
+		// The slot nearest the source is the preferred lane; any other slot of
+		// the same edge is a fallback, tried in order, and the first column that
+		// stays clear of the nodes below wins.
+		best, bestHits := l.nodes[dummies[0]].cross, l.laneHits(l.nodes[dummies[0]].cross, src, tgt)
+		for _, gi := range dummies[1:] {
+			c := l.nodes[gi].cross
+			hits := l.laneHits(c, src, tgt)
+			if hits < bestHits {
+				best, bestHits = c, hits
+			}
+			if bestHits == 0 {
+				break
+			}
+		}
+		for _, gi := range dummies {
+			l.nodes[gi].cross = best
+		}
+	}
+}
+
+// laneHits counts the real nodes a lane running along the cross coordinate c
+// would cut through: the nodes of the source's rank beside it and of every rank
+// it drops through, the source and the target excluded.
+func (l *layered) laneHits(c int, src, tgt *gnode) int {
+	hits := 0
+	for _, g := range l.nodes {
+		if g.real < 0 || g == src || g == tgt {
+			continue
+		}
+		if g.rank < src.rank || g.rank > tgt.rank {
+			continue
+		}
+		s := l.shapes[g.real]
+		if l.p.dir.vertical() {
+			// A lane runs down a column: it clips a node whose x span it sits
+			// inside.
+			if s.X <= c && c < s.X+s.Width {
+				hits++
+			}
+		} else {
+			if s.Y <= c && c < s.Y+s.Height {
+				hits++
+			}
+		}
+	}
+	return hits
+}
+
+// position lays the graph out along the primary axis: one band per rank, the
+// nodes of a rank centred in their band, and every rank gap left tall enough
+// for the tracks it carries. Dummies are placed with the real nodes and all
+// coordinates are normalised to world space, so a dummy's cross and prim are
+// the point a long edge's lane runs through.
 func (l *layered) position(shapes []*model.Shape) {
 	l.bandTop = make([]int, len(l.ranks))
 	cursor := 0
@@ -437,23 +615,9 @@ func (l *layered) position(shapes []*model.Shape) {
 			}
 		}
 		l.bandTop[r] = cursor
-
-		// A rank's row is its nodes side by side. Dummies hold a slot but no
-		// width, so the space they leave is a node gap rather than a box.
-		rowWidth := 0
-		for _, gi := range rank {
-			rowWidth += l.nodes[gi].w
-		}
-		if len(rank) > 1 {
-			rowWidth += cellNodeSep * (len(rank) - 1)
-		}
-
-		offset := -rowWidth / 2
 		for _, gi := range rank {
 			g := l.nodes[gi]
 			g.prim = cursor + (band-g.h)/2
-			g.cross = offset
-			offset += g.w + cellNodeSep
 		}
 		gap := cellRankSep
 		if r < len(l.gapRows) && l.gapRows[r] > gap {
@@ -467,10 +631,9 @@ func (l *layered) position(shapes []*model.Shape) {
 	if l.p.dir.primaryNegated() {
 		for _, g := range l.nodes {
 			g.prim = -g.prim - g.h
-			g.cross = -g.cross - g.w
 		}
 	}
-	minPrim, minCross := maxInt, maxInt
+	minPrim := maxInt
 	for _, g := range l.nodes {
 		if g.real < 0 {
 			continue
@@ -478,46 +641,31 @@ func (l *layered) position(shapes []*model.Shape) {
 		if g.prim < minPrim {
 			minPrim = g.prim
 		}
-		if g.cross < minCross {
-			minCross = g.cross
-		}
 	}
 	vertical := l.p.dir.vertical()
+	l.primShift = cellMargin - minPrim
+	for _, g := range l.nodes {
+		g.prim = g.prim + l.primShift
+	}
 	for i, s := range shapes {
 		g := l.nodes[l.byReal[i]]
-		prim := g.prim - minPrim + cellMargin
-		cross := g.cross - minCross + cellMargin
 		if vertical {
-			s.X, s.Y = cross, prim
+			s.Y = g.prim
 		} else {
-			s.X, s.Y = prim, cross
+			s.X = g.prim
 		}
 	}
 }
 
 const maxInt = 1 << 30
 
-// routeEdges works out how every edge is drawn: which two ports it uses, the
-// track row its horizontal run sits on, and the side lane a back edge travels
-// down.
-func (l *layered) routeEdges(shapes []*model.Shape) {
+// spreadPorts decides which side of each node every edge attaches to and gives
+// each edge end its own connection point, so two connectors landing on the same
+// side of a shape never share a cell. It runs after placeCross (the ports are
+// measured along the cross axis) and before sizeGaps (which needs to know the
+// columns the ports sit on).
+func (l *layered) spreadPorts(shapes []*model.Shape) {
 	exitSide, entrySide := l.p.dir.forwardSides()
-	// A side lane runs parallel to the layout's main axis, so it is placed past
-	// whichever extent the cross axis reaches: the right-hand edge of the
-	// diagram for a top-down graph, its bottom edge for a left-to-right one.
-	crossExtent, primExtent := 0, 0
-	for _, s := range shapes {
-		if v := s.X + s.Width; v > crossExtent {
-			crossExtent = v
-		}
-		if v := s.Y + s.Height; v > primExtent {
-			primExtent = v
-		}
-	}
-	laneExtent := primExtent
-	if l.p.dir.vertical() {
-		laneExtent = crossExtent
-	}
 
 	// Group the edges by the side of each node they attach to, so the ports on a
 	// crowded side can be spread.
@@ -527,7 +675,6 @@ func (l *layered) routeEdges(shapes []*model.Shape) {
 	for ei, e := range l.p.edges {
 		back := e.from != e.to && l.nodes[l.byReal[e.from]].rank > l.nodes[l.byReal[e.to]].rank
 		fromSide, toSide := exitSide, entrySide
-		lane := -1
 		switch {
 		case e.from == e.to:
 			// A self-loop leaves and returns on adjacent sides to stay readable.
@@ -536,9 +683,6 @@ func (l *layered) routeEdges(shapes []*model.Shape) {
 			// A back edge runs up a lane beside the diagram: out of the right of
 			// its source and back into the right of its target.
 			fromSide, toSide = model.SideRight, model.SideRight
-			lane = laneExtent + cellLaneSep*(1+l.lanes)
-			l.lanes++
-			l.laneOf[ei] = lane
 		case l.nodes[l.byReal[e.from]].rank == l.nodes[l.byReal[e.to]].rank:
 			// Two nodes of one rank: join the facing sides.
 			if l.nodes[l.byReal[e.from]].cross < l.nodes[l.byReal[e.to]].cross {
@@ -566,6 +710,39 @@ func (l *layered) routeEdges(shapes []*model.Shape) {
 	}
 
 	l.assignPorts(shapes, bySide)
+}
+
+// routeEdges works out how every edge is drawn: the track row its horizontal
+// run sits on, and the side lane a back edge travels down. The ports must
+// already be assigned (spreadPorts) and the graph placed (position).
+func (l *layered) routeEdges(shapes []*model.Shape) {
+	// A side lane runs parallel to the layout's main axis, so it is placed past
+	// whichever extent the cross axis reaches: the right-hand edge of the
+	// diagram for a top-down graph, its bottom edge for a left-to-right one.
+	crossExtent, primExtent := 0, 0
+	for _, s := range shapes {
+		if v := s.X + s.Width; v > crossExtent {
+			crossExtent = v
+		}
+		if v := s.Y + s.Height; v > primExtent {
+			primExtent = v
+		}
+	}
+	laneExtent := primExtent
+	if l.p.dir.vertical() {
+		laneExtent = crossExtent
+	}
+
+	for ei, e := range l.p.edges {
+		back := e.from != e.to && l.nodes[l.byReal[e.from]].rank > l.nodes[l.byReal[e.to]].rank
+		if !back {
+			continue
+		}
+		// A back edge runs up a lane beside the diagram.
+		l.laneOf[ei] = laneExtent + cellLaneSep*(1+l.lanes)
+		l.lanes++
+	}
+
 	l.assignTracks()
 }
 
@@ -634,10 +811,13 @@ func addSidePort(s *model.Shape, side model.Side, offset int, alongWidth bool) i
 		}
 	} else {
 		cp.OffsetY = clampInt(offset, cellCorner, max(s.Height-1-cellCorner, cellCorner))
+		// A shape whose sides slant inwards carries its left and right points
+		// on the drawn outline, which the inset gives row by row; a connector
+		// must attach to the shape it appears to touch.
 		if side == model.SideLeft {
-			cp.OffsetX = 0
+			cp.OffsetX = s.RowLeftInset(cp.OffsetY)
 		} else {
-			cp.OffsetX = s.Width
+			cp.OffsetX = s.Width - s.RowRightInset(cp.OffsetY)
 		}
 	}
 	s.Connections = append(s.Connections, cp)
@@ -707,10 +887,17 @@ type sideSlot struct {
 func (l *layered) assignTracks() {
 	// Edges are grouped by the gap they run through; each gets its own row so
 	// no two overlap. The ones that reach furthest across the diagram are given
-	// the outer rows, so a fan of edges nests instead of crossing.
+	// the outer rows, so a fan of edges nests instead of crossing. An edge that
+	// needs no horizontal run — one down its own lane, one spanning several
+	// ranks down its dummy lanes, one joining two nodes of a rank along their
+	// facing sides, or one whose ports already line up — gets no track.
 	byGap := make(map[int][]int)
 	for ei := range l.p.edges {
 		if l.laneOf[ei] >= 0 || len(l.chains[ei]) != 2 || l.straight(ei) {
+			continue
+		}
+		e := l.p.edges[ei]
+		if l.nodes[l.byReal[e.from]].rank == l.nodes[l.byReal[e.to]].rank {
 			continue
 		}
 		r := l.nodes[l.chains[ei][0]].rank
@@ -726,7 +913,10 @@ func (l *layered) assignTracks() {
 			}
 			return edges[a] < edges[b]
 		})
-		top := l.bandTop[r] + l.bandHeight(r) + cellTrackMargin
+		// bandTop is a layout-space coordinate; the track row it seeds is a
+		// world one, so the normalisation offset position computed has to be
+		// applied before the clearance is added.
+		top := l.bandTop[r] + l.bandHeight(r) + l.primShift + cellTrackMargin
 		for i, ei := range edges {
 			l.trackOf[ei] = top + i*cellEdgeSep
 		}

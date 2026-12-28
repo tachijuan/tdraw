@@ -1503,10 +1503,13 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 	if conn == nil {
 		return
 	}
-	// Redraw the routed path in the selection colour over the normal render.
+	// Redraw the routed path in the selection colour over the normal render,
+	// composited against the endpoint shapes' borders so the highlight keeps
+	// the clean tees and on-line arrowheads of the normal render.
 	path := render.ConnectorPath(conn, shifted)
 	if len(path) >= 2 {
-		m.renderer.RenderConnectorPath(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, render.ColorSelected)
+		m.renderer.RenderConnectorPathBetween(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, render.ColorSelected,
+			shifted.GetShape(conn.FromShape), shifted.GetShape(conn.ToShape))
 	}
 	// Endpoint drag: draw the live route from the fixed endpoint to the cursor
 	// (or its snap target) so the line follows the drag, like the connector
@@ -1522,10 +1525,10 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 		}
 	}
 	// Endpoint markers: grabbable to re-attach. Where the connector carries an
-	// arrow head, the head itself is drawn over the marker instead of being
-	// covered by it — otherwise cycling the arrows with 'a' would leave the
-	// selected connector looking exactly the same, and the arrow state would
-	// only be visible after deselecting.
+	// arrow head, the head is redrawn at the cell the route renderer draws it
+	// on — on the line next to the border when the route ends on the shape —
+	// so cycling the arrows with 'a' keeps the arrow state visible and the
+	// head is never counted or drawn twice.
 	for _, ref := range []struct {
 		shapeID string
 		point   int
@@ -1540,13 +1543,14 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 			continue
 		}
 		x, y := s.ConnectionPointWorldPos(ref.point)
-		mark := 'o'
+		buf.Set(x, y, render.Cell{Rune: 'o', FGColor: render.ColorSelected})
 		if ref.arrow {
 			if head := render.ArrowHeadRune(path, ref.atStart); head != 0 {
-				mark = head
+				if hp, ok := m.renderer.RouteArrowHead(path, ref.atStart, s); ok {
+					buf.Set(hp.X, hp.Y, render.Cell{Rune: head, FGColor: render.ColorSelected})
+				}
 			}
 		}
-		buf.Set(x, y, render.Cell{Rune: mark, FGColor: render.ColorSelected})
 	}
 	// Waypoint markers: drag to re-route.
 	for _, wp := range conn.Waypoints {
@@ -1750,10 +1754,10 @@ func (m *appModel) statusBar(cw int) string {
 
 // version is the current release. It is shown by --version and by the help
 // overlay (which reads it from the app model).
-const version = "0.2.0"
+const version = "0.3.0"
 
 // usageText is the usage message printed for --help and for a bad command line.
-const usageText = `tdraw ` + version + ` — ASCII drawing TUI
+const usageText = `tdraw ` + version + ` - ASCII drawing TUI
 
 usage:
   tdraw [file]           start with a new or existing drawing

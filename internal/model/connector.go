@@ -45,6 +45,11 @@ type Connector struct {
 	// Waypoints are user-dragged reroute corners: the routed path is forced
 	// through them in order. Empty for automatically routed connectors.
 	Waypoints []Point `json:"waypoints,omitempty"`
+	// Verbatim marks connectors whose waypoints came from a layout engine
+	// (mermaid import) that already produced the final orthogonal route: the
+	// path is drawn through the waypoints as-is instead of being re-routed
+	// around obstacles, which would fragment the computed geometry.
+	Verbatim bool `json:"verbatim,omitempty"`
 }
 
 // NewConnector creates a new connector with a generated UUID.
@@ -68,4 +73,15 @@ func (c *Connector) Clone() *Connector {
 		copy(cl.Waypoints, c.Waypoints)
 	}
 	return &cl
+}
+
+// CloneWith returns a deep copy of the connector translated by (dx, dy),
+// including its waypoints.
+func (c *Connector) CloneWith(dx, dy int) *Connector {
+	cl := c.Clone()
+	for i := range cl.Waypoints {
+		cl.Waypoints[i].X += dx
+		cl.Waypoints[i].Y += dy
+	}
+	return cl
 }
