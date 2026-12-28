@@ -566,7 +566,7 @@ func (l *layered) routeEdges(shapes []*model.Shape) {
 	}
 
 	l.assignPorts(shapes, bySide)
-	l.assignTracks(shapes)
+	l.assignTracks()
 }
 
 // assignPorts gives every edge its own connection point on the side it attaches
@@ -704,7 +704,7 @@ type sideSlot struct {
 
 // assignTracks picks the row each edge's horizontal run sits on inside the rank
 // gap it leaves, and records the side lanes back edges use.
-func (l *layered) assignTracks(shapes []*model.Shape) {
+func (l *layered) assignTracks() {
 	// Edges are grouped by the gap they run through; each gets its own row so
 	// no two overlap. The ones that reach furthest across the diagram are given
 	// the outer rows, so a fan of edges nests instead of crossing.
@@ -731,7 +731,6 @@ func (l *layered) assignTracks(shapes []*model.Shape) {
 			l.trackOf[ei] = top + i*cellEdgeSep
 		}
 	}
-	_ = shapes
 }
 
 // bandHeight returns the height of rank r's band along the primary axis.
@@ -925,5 +924,3 @@ func (l *layered) neighbourOrder(ei, end int) int {
 	}
 	return l.nodes[l.byReal[n]].order
 }
-
-const maxIntUnused = 0

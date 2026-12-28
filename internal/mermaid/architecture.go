@@ -33,11 +33,16 @@ import (
 
 // Architecture-diagram layout spacing, in cells.
 const (
-	archGap      = 8 // space between two sibling services or groups
+	archGap      = 4 // space between two sibling services or groups
 	archPad      = 2 // space inside a group, between its border and its contents
 	archTitleH   = 1 // rows a group reserves for its title
 	archMinGroup = 24
 	groupMinH    = 9 // floor for a group's height
+	// archTitleGap is the blank rows between a group's title and the members
+	// below it, and archTitleLeft how far in from the border the title starts
+	// (mermaid's titleGap and titleLeft, in cells).
+	archTitleGap  = 1
+	archTitleLeft = 2
 )
 
 // archNode is one service, group or junction of an architecture diagram.
@@ -264,12 +269,20 @@ func groupSpec() shapeSpec {
 //
 // The tree is measured before anything is drawn: a group's box has to enclose
 // the members declared inside it, so its size is only known once they are.
+// The top-level nodes are placed on the same grid the groups' members are, so
+// the sides a link between two services names decide where they end up rather
+// than their declaration order.
 func (b *archBuilder) layout() {
 	b.doc = model.NewDocument()
 
-	x := marginX
-	for _, r := range b.roots() {
-		x += b.place(r, x, marginY) + archGap
+	roots := b.roots()
+	g := b.gridFor("", roots)
+	for _, r := range roots {
+		c := g.cell[r.id]
+		kw, kh := b.size(r)
+		b.place(r,
+			marginX+c[0]*(g.cellW+archGap)+(g.cellW-kw)/2,
+			marginY+c[1]*(g.cellH+archGap)+(g.cellH-kh)/2)
 	}
 	b.connect()
 	b.growCanvas()
@@ -291,27 +304,181 @@ func (b *archBuilder) roots() []*archNode {
 
 // size returns the width and height a node occupies.
 //
-// A group is sized from its members: they sit in a single row under its title,
-// so the group is as wide as that row and as tall as its tallest member.
+// A group is sized from the grid its members are placed on: the bounding box of
+// that grid, inset by the group's padding on every side and widened so its title
+// fits beside the border it sits on.
 func (b *archBuilder) size(n *archNode) (int, int) {
 	if !n.isGroup {
 		return fitSize(archIconSpec(n.icon), labelLines(n.label))
 	}
-	kids := b.members(n)
-	inner, tallest := 0, 0
+	ml := b.gridFor(n.id, b.members(n))
+	w := ml.width + archPad*2
+	h := ml.height + archTitleH + archTitleGap + archPad*2
+	// The title sits inside the top border, so the group has to be wide enough
+	// for it; mermaid widens the group rather than letting the title hang out.
+	if tw := textWidth(n.label) + archTitleLeft*2; tw > w {
+		w = tw
+	}
+	return max(w, archMinGroup), max(h, groupMinH)
+}
+
+// memberGrid is where the members of one group sit, as cells of a grid sized to
+// the largest member.
+type memberGrid struct {
+	// cell holds the (column, row) of a member, relative to the group's
+	// contents.
+	cell map[string][2]int
+	// width and height are the bounding box of the placed members, in cells.
+	width, height int
+	// cellW and cellH are the size of one grid cell.
+	cellW, cellH int
+}
+
+// grid places the members of a group on a grid, following the sides each link
+// between them names.
+//
+// This is mermaid's compass rule: a link "a:R --> L:b" says b is reached from
+// the right of a and arrives on its left, so b belongs in the cell to the right
+// of a; "a:B --> T:b" puts b below a. Members are placed one at a time, each
+// next to the member its link already has a position for, and any member no
+// link mentions is left to fill the next free cell.
+func (b *archBuilder) gridFor(parentID string, kids []*archNode) *memberGrid {
+	g := &memberGrid{cell: map[string][2]int{}}
+	if len(kids) == 0 {
+		g.cellW, g.cellH = archMinGroup, groupMinH
+		g.width, g.height = 0, 0
+		return g
+	}
+	g.cellW, g.cellH = 1, 1
 	for _, k := range kids {
-		kw, kh := b.size(k)
-		inner += kw + archGap
-		if kh > tallest {
-			tallest = kh
+		w, h := b.size(k)
+		if w > g.cellW {
+			g.cellW = w
+		}
+		if h > g.cellH {
+			g.cellH = h
 		}
 	}
-	if len(kids) > 0 {
-		inner -= archGap
+
+	placed := map[string]bool{}
+	at := func(id string, c, r int) bool {
+		if placed[id] {
+			return false
+		}
+		g.cell[id] = [2]int{c, r}
+		placed[id] = true
+		return true
 	}
-	w := max(inner+archPad*2, textWidth(n.label)+archPad*2, archMinGroup)
-	h := max(tallest+archTitleH+archPad*2, groupMinH)
-	return w, h
+	// Start from the first member in declaration order.
+	at(kids[0].id, 0, 0)
+
+	// Follow the links between members until nothing more can be placed. An
+	// edge is only a placement constraint when both of its ends are members of
+	// this group; a link to a member of another group is resolved when that
+	// group is laid out.
+	for moved := true; moved; {
+		moved = false
+		for _, e := range b.edges {
+			ai, aok := b.byID[e.from]
+			bi, bok := b.byID[e.to]
+			if !aok || !bok || ai.parent != parentID || bi.parent != parentID || ai == bi {
+				continue
+			}
+			switch {
+			// The unplaced end goes in the direction the placed end's own side
+			// points: "a:R --> L:b" leaves a facing right, so b belongs to its
+			// right and arrives on its left.
+			case placed[e.from] && !placed[e.to]:
+				d := outward(model.Side(e.fromSide))
+				if d == (point{}) {
+					continue
+				}
+				c := g.cell[e.from]
+				if at(e.to, c[0]+d.x, c[1]+d.y) {
+					moved = true
+				}
+			case placed[e.to] && !placed[e.from]:
+				d := outward(model.Side(e.toSide))
+				if d == (point{}) {
+					continue
+				}
+				c := g.cell[e.to]
+				if at(e.from, c[0]+d.x, c[1]+d.y) {
+					moved = true
+				}
+			}
+		}
+	}
+
+	// Anything no link mentioned fills the next free cell, row by row.
+	taken := map[[2]int]bool{}
+	for _, c := range g.cell {
+		taken[c] = true
+	}
+	for _, k := range kids {
+		if placed[k.id] {
+			continue
+		}
+		for r := 0; ; r++ {
+			found := false
+			for c := 0; ; c++ {
+				if !taken[[2]int{c, r}] {
+					g.cell[k.id] = [2]int{c, r}
+					taken[[2]int{c, r}] = true
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+	}
+
+	// Normalise onto a grid anchored at zero.
+	minC, minR := 0, 0
+	for _, c := range g.cell {
+		if c[0] < minC {
+			minC = c[0]
+		}
+		if c[1] < minR {
+			minR = c[1]
+		}
+	}
+	cols, rows := 0, 0
+	for id, c := range g.cell {
+		c[0] -= minC
+		c[1] -= minR
+		g.cell[id] = c
+		if c[0]+1 > cols {
+			cols = c[0] + 1
+		}
+		if c[1]+1 > rows {
+			rows = c[1] + 1
+		}
+	}
+	g.width = cols*g.cellW + max(cols-1, 0)*archGap
+	g.height = rows*g.cellH + max(rows-1, 0)*archGap
+	return g
+}
+
+// point is a one-cell step on the grid.
+type point struct{ x, y int }
+
+// outward returns the cell step from a shape to whatever sits on the given side
+// of it. An unknown side steps nowhere.
+func outward(side model.Side) point {
+	switch side {
+	case model.SideRight:
+		return point{1, 0}
+	case model.SideLeft:
+		return point{-1, 0}
+	case model.SideTop:
+		return point{0, -1}
+	case model.SideBottom:
+		return point{0, 1}
+	}
+	return point{}
 }
 
 // place draws one node and everything it contains at (x, y), and returns the
@@ -334,15 +501,26 @@ func (b *archBuilder) place(n *archNode, x, y int) int {
 	b.doc.AddShape(s)
 	b.shapes[n.id] = s
 
-	cx := x + archPad
-	top := y + archTitleH + archPad
+	g := b.gridFor(n.id, b.members(n))
+	// The contents are centred in the group's inner area, below the band the
+	// title sits on.
+	innerW := w - archPad*2
+	innerH := h - archTitleH - archTitleGap - archPad*2
+	ox := x + archPad + max((innerW-g.width)/2, 0)
+	oy := y + archTitleH + archTitleGap + archPad + max((innerH-g.height)/2, 0)
 	for _, k := range b.members(n) {
-		cx += b.place(k, cx, top) + archGap
+		c := g.cell[k.id]
+		kw, kh := b.size(k)
+		// A member is centred in its own cell, so a group of differently sized
+		// services still reads as a row or as a grid.
+		b.place(k,
+			ox+c[0]*(g.cellW+archGap)+(g.cellW-kw)/2,
+			oy+c[1]*(g.cellH+archGap)+(g.cellH-kh)/2)
 	}
 
-	// A group's title is a borderless text shape at the top-left of the box:
-	// tdraw centres a shape's content, so the title cannot live in the box.
-	t := model.NewShape(model.ShapeText, x+archPad, y+1, textWidth(n.label)+2, 1)
+	// A group's title sits inside its top border, at the left: tdraw centres a
+	// shape's content, so the title cannot live in the box itself.
+	t := model.NewShape(model.ShapeText, x+archTitleLeft, y+1, textWidth(n.label)+2, 1)
 	t.BorderStyle = model.BorderNone
 	t.Content = []string{n.label}
 	b.doc.AddShape(t)

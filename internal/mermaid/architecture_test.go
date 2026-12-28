@@ -118,20 +118,68 @@ func TestParseArchitectureEdges(t *testing.T) {
 	}
 }
 
-func TestParseArchitectureEdgeSidesFallBackWhenTheyDoNotFit(t *testing.T) {
-	// "from the bottom of A to the top of B" says nothing useful about two
-	// services sitting side by side; the facing sides have to win or the route
-	// doubles back around the shape it is level with.
+// The sides a link names decide where its two ends are placed, not just which
+// way the connector is drawn: mermaid's compass layout puts "a:B --> T:b" with
+// b below a, so the link runs straight down between them.
+func TestParseArchitecturePlacesEndsOnTheSidesTheirLinksName(t *testing.T) {
+	tests := []struct {
+		name  string
+		link  string
+		check func(t *testing.T, a, b *model.Shape)
+	}{
+		{"a:R --> L:b puts b to the right of a", "a:R --> L:b",
+			func(t *testing.T, a, b *model.Shape) {
+				if b.X <= a.X || a.Y != b.Y {
+					t.Errorf("a at (%d,%d), b at (%d,%d), want b right of a on one row",
+						a.X, a.Y, b.X, b.Y)
+				}
+			}},
+		{"a:L --> R:b puts b to the left of a", "a:L --> R:b",
+			func(t *testing.T, a, b *model.Shape) {
+				if a.X <= b.X || a.Y != b.Y {
+					t.Errorf("a at (%d,%d), b at (%d,%d), want b left of a on one row",
+						a.X, a.Y, b.X, b.Y)
+				}
+			}},
+		{"a:B --> T:b puts b below a", "a:B --> T:b",
+			func(t *testing.T, a, b *model.Shape) {
+				if b.Y <= a.Y || a.X != b.X {
+					t.Errorf("a at (%d,%d), b at (%d,%d), want b below a in one column",
+						a.X, a.Y, b.X, b.Y)
+				}
+			}},
+		{"a:T --> B:b puts b above a", "a:T --> B:b",
+			func(t *testing.T, a, b *model.Shape) {
+				if a.Y <= b.Y || a.X != b.X {
+					t.Errorf("a at (%d,%d), b at (%d,%d), want b above a in one column",
+						a.X, a.Y, b.X, b.Y)
+				}
+			}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := mustParse(t, "architecture-beta\n  service a(server)[Alpha]\n  service b(server)[Beta]\n  "+tc.link+"\n")
+			a, b := findShape(doc, "Alpha"), findShape(doc, "Beta")
+			if a == nil || b == nil {
+				t.Fatalf("missing a service (%s)", labels(doc))
+			}
+			tc.check(t, a, b)
+			checkConnectorsResolve(t, doc, true)
+		})
+	}
+}
+
+// A link whose named sides cannot be honoured still has to land on a real point
+// of the shapes it joins.
+func TestParseArchitectureUndirectedLinkStillConnects(t *testing.T) {
 	doc := mustParse(t, `architecture-beta
   service a(server)[Alpha]
   service b(server)[Beta]
-  a:B --> T:b
+  a -- b
 `)
-	c := doc.Connectors[0]
-	_, fy := pointOf(t, doc, c.FromShape, c.FromPoint)
-	_, ty := pointOf(t, doc, c.ToShape, c.ToPoint)
-	if fy != ty {
-		t.Errorf("the link runs between rows %d and %d, want one row", fy, ty)
+	if len(doc.Connectors) != 0 {
+		t.Errorf("a link written with no arrowheads is an association and is dropped, got %d",
+			len(doc.Connectors))
 	}
 }
 

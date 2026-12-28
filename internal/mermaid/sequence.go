@@ -35,12 +35,46 @@ import (
 )
 
 // Sequence-diagram layout spacing, in cells.
+//
+// These are mermaid's cell-profile values for sequence diagrams, recorded under
+// their mermaid names so they can be checked against
+// packages/diagram-sequence/src/layout/metrics.ts:
+//
+//	actorMargin 6   width 5    height 3    actorPadY 1
+//	wrapPadding 2   boxMargin (1,1)   noteMargin (2,1)
+//	activationWidth 2   wrapMinWidth 19   messageLead 1
 const (
-	seqColGap  = 12 // minimum horizontal space between two lifelines
-	seqRowGap  = 3  // rows one message occupies (its label row, its arrow, a blank)
-	seqLeadGap = 2  // blank rows between the participant boxes and the first row
-	seqTail    = 2  // rows of lifeline left below the last row
-	seqNotePad = 2  // padding inside a note box
+	// seqActorMargin is the least gap between two neighbouring participant
+	// boxes (mermaid's actorMargin).
+	seqActorMargin = 6
+	// seqColMin is the least width a participant column may have (mermaid's
+	// width); tdraw needs a little more, or a one-letter label has no border.
+	seqColMin = 9
+	// seqWrapPad is the padding around a label inside its box
+	// (mermaid's wrapPadding).
+	seqWrapPad = 2
+	// seqRowGap is the rows one message occupies: its label row and its arrow.
+	// Mermaid's cell profile puts the text on the row directly above the line
+	// and advances by no more than that.
+	seqRowGap = 2
+	// seqLeadGap is the blank rows between the participant boxes and the first
+	// row, and seqTail the rows of lifeline left below the last one.
+	seqLeadGap = 2
+	seqTail    = 2
+	// seqNotePad is the padding inside a note box (mermaid's noteMargin).
+	seqNotePad = 2
+	// seqWrapWidth is the width a message or note label is wrapped to
+	// (mermaid's wrapMinWidth).
+	seqWrapWidth = 19
+	// seqActivationWidth is how wide an activation bar is (mermaid's
+	// activationWidth).
+	seqActivationWidth = 2
+	// seqMaxGap caps how wide a gap grows, so one pathologically long message
+	// cannot stretch the diagram past any terminal.
+	seqMaxGap = 64
+	// seqRelayoutRounds is how many times the column gaps are re-measured
+	// against the labels that ended up between them (mermaid's LABEL_ROUNDS).
+	seqRelayoutRounds = 2
 )
 
 // seqParticipant is one lifeline of a sequence diagram, in declaration order.
@@ -64,6 +98,13 @@ type seqRow struct {
 	style      model.ConnectorStyle
 	arrowStart bool
 	arrowEnd   bool
+	// act and deact name a participant whose activation this message opens or
+	// closes, or -1 when the message carries no activation marker.
+	act   int
+	deact int
+	// marker reports a row that only opens or closes an activation, with no
+	// message of its own: "activate B" rather than "A->>B: text".
+	marker bool
 }
 
 // seqBuilder accumulates a sequence diagram while it is parsed and turns it
@@ -112,7 +153,9 @@ func (b *seqBuilder) parse(src string) {
 			if text := blockLabel(stmt); text != "" {
 				b.rows = append(b.rows, b.bandRow(text))
 			}
-		case "end", "activate", "deactivate", "autonumber", "title",
+		case "activate", "deactivate":
+			b.activation(stmt)
+		case "end", "autonumber", "title",
 			"acc_title", "acc_desc", "acc_descr", "link", "links",
 			"properties", "details", "rect", "participants":
 			// Nothing tdraw can draw.
@@ -173,14 +216,23 @@ func (b *seqBuilder) message(stmt string) {
 	if !ok {
 		return
 	}
-	b.rows = append(b.rows, seqRow{
+	row := seqRow{
 		from:       b.resolve(m.from),
 		to:         b.resolve(m.to),
 		text:       m.text,
 		style:      m.style,
 		arrowStart: m.arrowStart,
 		arrowEnd:   m.arrowEnd,
-	})
+		act:        -1,
+		deact:      -1,
+	}
+	if m.act != "" {
+		row.act = row.to
+	}
+	if m.deact != "" {
+		row.deact = b.resolve(m.deact)
+	}
+	b.rows = append(b.rows, row)
 }
 
 // addNote records a "Note over A,B: text" / "Note right of A: text" row.
@@ -201,6 +253,26 @@ func (b *seqBuilder) addNote(stmt string) {
 		}
 	}
 	row.noteFrom, row.noteTo = first, last
+	b.rows = append(b.rows, row)
+}
+
+// activation records an explicit "activate X" / "deactivate X" statement as a
+// marker row: an arrow-free row that only opens or closes an activation bar.
+func (b *seqBuilder) activation(stmt string) {
+	fields := strings.Fields(stmt)
+	if len(fields) < 2 {
+		return
+	}
+	name := strings.TrimSpace(fields[1])
+	if name == "" {
+		return
+	}
+	row := seqRow{act: -1, deact: -1, marker: true}
+	if strings.EqualFold(fields[0], "activate") {
+		row.act = b.resolve(name)
+	} else {
+		row.deact = b.resolve(name)
+	}
 	b.rows = append(b.rows, row)
 }
 
@@ -259,6 +331,10 @@ type seqMsg struct {
 	style      model.ConnectorStyle
 	arrowStart bool
 	arrowEnd   bool
+	// act and deact name the participant the operator's "+" or "-" activates or
+	// deactivates: the one the marker sits in front of.
+	act   string
+	deact string
 }
 
 // scanSeqMessage splits "A->>B: text". It returns false when the statement
@@ -288,8 +364,26 @@ func splitSeqMessage(stmt string, at, n int, a seqArrow) (seqMsg, bool) {
 		return seqMsg{}, false
 	}
 	rest := strings.TrimLeft(stmt[at+n:], " \t")
-	// "A->>+B" activates B, and "B-->>-A" deactivates it after the fact.
-	rest = strings.TrimLeft(rest, "+-")
+	// "A->>+B" activates B and "A--)-B" deactivates it: the marker sits in front
+	// of the participant it applies to.
+	act, deact := "", ""
+	for {
+		rest = strings.TrimLeft(rest, " \t")
+		if rest == "" {
+			break
+		}
+		if rest[0] == '+' && act == "" {
+			act = "1"
+			rest = rest[1:]
+			continue
+		}
+		if rest[0] == '-' && deact == "" {
+			deact = "1"
+			rest = rest[1:]
+			continue
+		}
+		break
+	}
 	j := 0
 	for j < len(rest) && isIDRune(rune(rest[j])) {
 		j++
@@ -308,7 +402,7 @@ func splitSeqMessage(stmt string, at, n int, a seqArrow) (seqMsg, bool) {
 		return seqMsg{}, false
 	}
 	return seqMsg{from: head, to: to, text: text, style: a.style,
-		arrowStart: a.arrowStart, arrowEnd: a.arrowEnd}, true
+		arrowStart: a.arrowStart, arrowEnd: a.arrowEnd, act: act, deact: deact}, true
 }
 
 // trimActivation drops the "+" activation marker mermaid allows after an
@@ -377,10 +471,6 @@ func blockLabel(stmt string) string {
 	return cleanLabel(rest)
 }
 
-// seqMaxGap caps how wide a column gap grows to fit a message label, so one
-// long message cannot stretch the whole diagram.
-const seqMaxGap = 48
-
 // noteSpec is the box a note or a loop/alt band is drawn in.
 func noteSpec() shapeSpec {
 	return shapeSpec{
@@ -422,29 +512,46 @@ func (b *seqBuilder) build() {
 	headerH := 0
 	for i, p := range b.parts {
 		sp := participantSpec(p.actor)
-		lines := []string{p.label}
+		lines := wrapLine(p.label, seqWrapWidth)
 		colW[i], colH[i] = fitSize(sp, lines)
 		if colH[i] > headerH {
 			headerH = colH[i]
 		}
 	}
 	b.placeColumns(colX, colW, n)
+	// A note's width depends on the gap it spans and a gap depends on the notes
+	// in it, so the gaps are re-measured against the laid-out columns until they
+	// stop changing. Mermaid allows itself two such rounds.
+	gap := make([]int, max(n-1, 0))
+	for i, w := range colW {
+		if i < n-1 {
+			gap[i] = colX[i+1] - (colX[i] + w)
+		}
+	}
+	for round := 0; round < seqRelayoutRounds; round++ {
+		if b.widenForLabels(colX, colW, gap, n) == 0 {
+			break
+		}
+	}
 
 	boxes := make([]*model.Shape, n)
 	for i, p := range b.parts {
 		sp := participantSpec(p.actor)
 		s := model.NewShape(sp.shapeType, colX[i], marginY, colW[i], colH[i])
 		s.BorderStyle = sp.border
-		s.Content = []string{p.label}
+		s.Content = participantLines(p)
 		// The four default points stay available for hand-editing; the message
 		// and lifeline points are appended after them.
 		s.Connections = s.DefaultConnectionPoints()
 		boxes[i] = s
 	}
 
-	// Give every body row its band of rows. Message rows are seqRowGap tall: a
-	// row for the text, a row for the arrow, and a blank one between.
+	// Give every body row its band of rows. A message takes seqRowGap rows: the
+	// row its text sits on and the row its arrow is drawn on, with nothing
+	// wasted between them, which is how mermaid's cell profile packs a
+	// sequence diagram.
 	var body []seqBodyRow
+	acts := b.trackActivations()
 	y := marginY + headerH + seqLeadGap
 	for _, r := range b.rows {
 		if r.note {
@@ -453,7 +560,21 @@ func (b *seqBuilder) build() {
 			y += h + 1
 			continue
 		}
-		body = append(body, seqBodyRow{arrow: y + 1, row: r})
+		if r.marker {
+			// A row that only opens or closes an activation still moves the
+			// diagram down one row.
+			body = append(body, seqBodyRow{arrow: -1, row: r})
+			y++
+			continue
+		}
+		arrow := y + 1
+		body = append(body, seqBodyRow{arrow: arrow, row: r})
+		if r.act >= 0 {
+			acts.open(r.act, arrow)
+		}
+		if r.deact >= 0 {
+			acts.close(r.deact, arrow)
+		}
 		y += seqRowGap
 	}
 	// The lifelines run to just below the last row of the body.
@@ -499,6 +620,10 @@ func (b *seqBuilder) build() {
 		c.ArrowEnd = false
 		b.doc.AddConnector(c)
 	}
+
+	// The activation bars go in before the messages, so an arrow crossing one is
+	// drawn over it.
+	b.bars(acts, boxes, lifeBottom)
 
 	// Messages come first so the participant boxes, drawn last, sit on top of
 	// the arrows they carry.
@@ -569,35 +694,75 @@ func (b *seqBuilder) addMessage(boxes []*model.Shape, p seqBodyRow) {
 	c.Style = r.style
 	c.ArrowStart = r.arrowStart
 	c.ArrowEnd = r.arrowEnd
-	c.Label = r.text
+	c.Label = wrapText(r.text, seqWrapWidth)
 	b.doc.AddConnector(c)
 }
 
-// placeColumns spreads the participant boxes across the top, widening the gap
-// between two neighbouring columns far enough for the messages between them.
+// placeColumns spreads the participant boxes across the top.
+//
+// The gap between two neighbouring columns is widened until the message that
+// crosses it fits: mermaid's rule is that two lifelines are at least
+// labelWidth + 2*wrapPadding + actorMargin apart, measured centre to centre.
+// Notes widen the gaps they span too, by half their width on each side for a
+// note "over" two adjacent participants.
+//
+// Because a note's own width depends on the gap it spans, the gaps are measured
+// and then re-measured against what really ended up between them, for a couple
+// of rounds.
 func (b *seqBuilder) placeColumns(colX, colW []int, n int) {
 	gap := make([]int, max(n-1, 0))
 	for i := range gap {
-		gap[i] = seqColGap
+		gap[i] = seqActorMargin
 	}
+
+	// Widen for every message between two adjacent participants. A message
+	// spanning further than one column has nowhere to be widened into, so it is
+	// left to the label wrap instead.
 	for _, r := range b.rows {
 		if r.note {
 			continue
 		}
 		a, z := r.from, r.to
-		if a == z || a >= n || z >= n {
+		if a == z || a >= n || z >= n || z-a != 1 {
 			continue
 		}
-		if a > z {
-			a, z = z, a
-		}
-		if z-a != 1 {
-			continue
-		}
-		if need := runewidth.StringWidth(r.text)/2 + seqNotePad; need > gap[a] {
+		need := runewidth.StringWidth(r.text) + 2*seqWrapPad + seqActorMargin
+		need -= colW[a]/2 + colW[z]/2
+		if need > gap[a] {
 			gap[a] = min(need, seqMaxGap)
 		}
 	}
+
+	// Widen for the notes, which claim half of their width on each side of the
+	// pair they span.
+	for _, r := range b.rows {
+		if !r.note || r.noteFrom < 0 || r.noteTo < 0 {
+			continue
+		}
+		w := textWidth(r.text) + 2*seqWrapPad
+		switch r.noteSide {
+		case 1:
+			if r.noteFrom < n-1 {
+				if need := w + seqActorMargin - colW[r.noteFrom]/2; need > gap[r.noteFrom] {
+					gap[r.noteFrom] = min(need, seqMaxGap)
+				}
+			}
+		case -1:
+			if r.noteFrom > 0 {
+				if need := w + seqActorMargin - colW[r.noteFrom-1]/2; need > gap[r.noteFrom-1] {
+					gap[r.noteFrom-1] = min(need, seqMaxGap)
+				}
+			}
+		default:
+			// "over": half the width onto each of the two gaps it spans.
+			for g := r.noteFrom; g < r.noteTo && g < len(gap); g++ {
+				if need := w/2 + seqActorMargin/2; need > gap[g] {
+					gap[g] = min(need, seqMaxGap)
+				}
+			}
+		}
+	}
+
 	x := marginX
 	for i := 0; i < n; i++ {
 		colX[i] = x
@@ -606,6 +771,43 @@ func (b *seqBuilder) placeColumns(colX, colW []int, n int) {
 			x += gap[i]
 		}
 	}
+}
+
+// widenForLabels grows the gap between two neighbouring columns until the
+// message between them clears both boxes' borders. It returns the total amount
+// the gaps had to grow by, so the caller can decide whether to lay the diagram
+// out again.
+func (b *seqBuilder) widenForLabels(colX, colW []int, gap []int, n int) int {
+	grew := 0
+	for _, r := range b.rows {
+		if r.note {
+			continue
+		}
+		a, z := r.from, r.to
+		if a == z || a >= n || z >= n || z-a != 1 {
+			continue
+		}
+		// The label is centred on the arrow, so it needs its own width plus a
+		// space at each end, and none of it may fall on a border column.
+		need := runewidth.StringWidth(r.text) + 4
+		clear := colX[z] - (colX[a] + colW[a]) - 2
+		if clear >= need {
+			continue
+		}
+		if short := need - clear; short > 0 {
+			gap[a] += short
+			grew += short
+			// Keep the running x in step with the gap it just widened.
+			x := colX[a] + colW[a] + gap[a]
+			for i := a + 1; i < n; i++ {
+				colX[i] = x
+				if i < len(gap) {
+					x += colW[i] + gap[i]
+				}
+			}
+		}
+	}
+	return grew
 }
 
 // noteShape builds and places the box a note or block band is drawn in, and
@@ -646,6 +848,110 @@ func (b *seqBuilder) noteShape(r seqRow, colX, colW []int, n, y int) (*model.Sha
 	s.PassThrough = true
 	s.Content = lines
 	return s, h
+}
+
+// wrapText breaks every line of a label to at most width cells.
+func wrapText(label string, width int) string {
+	var out []string
+	for _, line := range strings.Split(label, "\n") {
+		out = append(out, wrapLine(line, width)...)
+	}
+	return strings.Join(out, "\n")
+}
+
+// participantLines returns the wrapped text a participant's box displays.
+func participantLines(p *seqParticipant) []string {
+	return wrapLine(p.label, seqWrapWidth)
+}
+
+// seqActivation is one activation bar: the span of rows a participant was
+// active for.
+type seqActivation struct {
+	participant int
+	top         int
+	bottom      int
+}
+
+// seqActivations accumulates the activations of a sequence diagram as its rows
+// are laid out. Each participant keeps a stack of open activations, so nested
+// ones close in the order they were opened, the way mermaid draws them.
+type seqActivations struct {
+	stacks map[int][]int
+	spans  []seqActivation
+}
+
+// trackActivations returns the tracker for a diagram with n participants. Any
+// activation still open when the last row is reached is left open: the caller
+// closes it at the end of the lifeline.
+func (b *seqBuilder) trackActivations() *seqActivations {
+	return &seqActivations{stacks: make(map[int][]int)}
+}
+
+// open starts an activation for a participant at the given row.
+func (a *seqActivations) open(participant, row int) {
+	if participant < 0 {
+		return
+	}
+	a.stacks[participant] = append(a.stacks[participant], row)
+}
+
+// close ends the most recent activation of a participant at the given row. An
+// activation nobody opened is ignored, as it is in mermaid.
+func (a *seqActivations) close(participant, row int) {
+	if participant < 0 {
+		return
+	}
+	stack := a.stacks[participant]
+	if len(stack) == 0 {
+		return
+	}
+	top := stack[len(stack)-1]
+	a.stacks[participant] = stack[:len(stack)-1]
+	if row > top {
+		a.spans = append(a.spans, seqActivation{participant, top, row})
+	}
+}
+
+// bars renders the finished activations as heavy bars beside their lifelines.
+//
+// tdraw has no activation primitive, so an activation is drawn the way mermaid
+// draws one: a bar of seqActivationWidth cells hanging just to the right of the
+// lifeline, over the rows the participant was active for. A heavy border is the
+// heaviest line tdraw has, which is what makes it read as a bar rather than as
+// another box.
+func (b *seqBuilder) bars(acts *seqActivations, boxes []*model.Shape, bottom int) {
+	for _, a := range acts.spans {
+		if a.participant >= len(boxes) {
+			continue
+		}
+		box := boxes[a.participant]
+		cx := box.X + box.Width/2 + 1
+		h := a.bottom - a.top
+		if h < 1 {
+			h = 1
+		}
+		s := model.NewShape(model.ShapeRect, cx, a.top, seqActivationWidth, h)
+		s.BorderStyle = model.BorderHeavy
+		s.PassThrough = true
+		b.doc.AddShape(s)
+	}
+	// Anything still open runs to the bottom of its lifeline.
+	for participant, stack := range acts.stacks {
+		if participant >= len(boxes) || len(stack) == 0 {
+			continue
+		}
+		box := boxes[participant]
+		cx := box.X + box.Width/2 + 1
+		for _, top := range stack {
+			if bottom-top < 1 {
+				continue
+			}
+			s := model.NewShape(model.ShapeRect, cx, top, seqActivationWidth, bottom-top)
+			s.BorderStyle = model.BorderHeavy
+			s.PassThrough = true
+			b.doc.AddShape(s)
+		}
+	}
 }
 
 // addPoint appends a connection point at an absolute world position and

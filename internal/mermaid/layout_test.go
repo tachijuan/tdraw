@@ -1,0 +1,390 @@
+package mermaid
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/juan/tdraw/internal/model"
+)
+
+// The tests here check the *shape* of a layout rather than its exact text.
+//
+// Mermaid's own goldens record the drawing down to the last cell, and a port of
+// its geometry into tdraw's shapes will never match them cell for cell: tdraw
+// draws a different border set, sizes boxes from its own minimums and routes
+// around obstacles with its own router. What has to hold is the structure —
+// every label inside a box, every edge connected at both ends, one connector
+// per statement with the arrowheads the source asked for, and nothing drawn
+// outside the canvas or on top of anything else.
+
+// goldenCase is one mermaid conformance case copied into testdata.
+type goldenCase struct {
+	kind string
+	name string
+	src  string
+}
+
+// testdataCases returns the "kind/case" directories under testdata.
+func testdataCases(t *testing.T) []goldenCase {
+	t.Helper()
+	var out []goldenCase
+	for _, kind := range []string{"flowchart", "sequence", "architecture"} {
+		dirs, err := filepath.Glob(filepath.Join("testdata", kind, "*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range dirs {
+			src, err := os.ReadFile(filepath.Join(dir, "input.mmd"))
+			if err != nil {
+				t.Errorf("%s: %v", dir, err)
+				continue
+			}
+			out = append(out, goldenCase{kind, filepath.Base(dir), string(src)})
+		}
+	}
+	if len(out) == 0 {
+		t.Fatal("no testdata cases found")
+	}
+	return out
+}
+
+// TestLayoutGoldensAreStructurallySound parses every golden case and checks the
+// structural invariants a mermaid layout has to satisfy.
+func TestLayoutGoldensAreStructurallySound(t *testing.T) {
+	for _, tc := range testdataCases(t) {
+		t.Run(tc.kind+"/"+tc.name, func(t *testing.T) {
+			doc, err := Parse(tc.src)
+			if err != nil {
+				t.Fatalf("Parse failed: %v", err)
+			}
+			if len(doc.Shapes) == 0 {
+				t.Fatal("the diagram produced no shapes")
+			}
+			checkCanvas(t, doc)
+			checkNoOverlap(t, doc)
+			// A sequence diagram hangs its message arrows off connection points
+			// that sit on the lifeline below the participant's box, so only a
+			// flowchart's and an architecture diagram's points have to land on
+			// the shape they belong to.
+			checkConnectorsResolve(t, doc, tc.kind != "sequence")
+		})
+	}
+}
+
+// checkCanvas reports any shape that lands outside the canvas the parser sized
+// for the diagram, which would be clipped away when the file is opened.
+func checkCanvas(t *testing.T, doc *model.Document) {
+	t.Helper()
+	for i := range doc.Shapes {
+		s := &doc.Shapes[i]
+		if s.X < 0 || s.Y < 0 || s.X+s.Width > doc.Width || s.Y+s.Height > doc.Height {
+			t.Errorf("%q at (%d,%d) %dx%d escapes the %dx%d canvas",
+				strings.Join(s.Content, "|"), s.X, s.Y, s.Width, s.Height, doc.Width, doc.Height)
+		}
+	}
+}
+
+// checkNoOverlap reports any two non-container shapes drawn on top of each
+// other. A container marked PassThrough legitimately encloses its members.
+func checkNoOverlap(t *testing.T, doc *model.Document) {
+	t.Helper()
+	for i := range doc.Shapes {
+		for j := i + 1; j < len(doc.Shapes); j++ {
+			a, b := &doc.Shapes[i], &doc.Shapes[j]
+			if a.Type == model.ShapeText || b.Type == model.ShapeText {
+				continue
+			}
+			if a.PassThrough || b.PassThrough {
+				continue
+			}
+			if a.X < b.X+b.Width && b.X < a.X+a.Width &&
+				a.Y < b.Y+b.Height && b.Y < a.Y+a.Height {
+				t.Errorf("%q and %q overlap",
+					strings.Join(a.Content, "|"), strings.Join(b.Content, "|"))
+			}
+		}
+	}
+}
+
+// checkConnectorsResolve verifies that every connector ends on a real shape at
+// a connection point that lies on that shape's outline.
+func checkConnectorsResolve(t *testing.T, doc *model.Document, onShape bool) {
+	t.Helper()
+	for i, c := range doc.Connectors {
+		from, to := doc.GetShape(c.FromShape), doc.GetShape(c.ToShape)
+		if from == nil || to == nil {
+			t.Errorf("connector %d references a missing shape", i)
+			continue
+		}
+		for _, end := range []struct {
+			shape *model.Shape
+			point int
+			name  string
+		}{{from, c.FromPoint, "source"}, {to, c.ToPoint, "target"}} {
+			if end.point < 0 || end.point >= len(end.shape.Connections) {
+				t.Errorf("connector %d %s point %d is off the end of shape %q",
+					i, end.name, end.point, strings.Join(end.shape.Content, "|"))
+				continue
+			}
+			x, y := end.shape.ConnectionPointWorldPos(end.point)
+			// A point always sits in the column of the shape it belongs to and
+			// never above it.
+			if x < end.shape.X || x > end.shape.X+end.shape.Width || y < end.shape.Y {
+				t.Errorf("connector %d %s point (%d,%d) is off shape %q",
+					i, end.name, x, y, strings.Join(end.shape.Content, "|"))
+				continue
+			}
+			if onShape {
+				// A flowchart's points sit on the outline of the shape they
+				// belong to, on the side they declare.
+				cp := end.shape.Connections[end.point]
+				onSide := false
+				switch cp.Side {
+				case model.SideTop:
+					onSide = y == end.shape.Y
+				case model.SideBottom:
+					onSide = y == end.shape.Y+end.shape.Height
+				case model.SideLeft:
+					onSide = x == end.shape.X
+				case model.SideRight:
+					onSide = x == end.shape.X+end.shape.Width
+				}
+				if !onSide || x < end.shape.X || x > end.shape.X+end.shape.Width ||
+					y < end.shape.Y || y > end.shape.Y+end.shape.Height {
+					t.Errorf("connector %d %s point (%d,%d) is not on the %v side of %q",
+						i, end.name, x, y, cp.Side, strings.Join(end.shape.Content, "|"))
+				}
+			}
+		}
+	}
+}
+
+// TestLayoutPreservesEveryStatement checks that each edge in the source becomes
+// exactly one connector carrying the arrowheads and the label the source asked
+// for, and that every node becomes a shape holding its label.
+func TestLayoutPreservesEveryStatement(t *testing.T) {
+	doc := mustParse(t, `flowchart TD
+  Start((Request)) --> Auth{Authenticated?}
+  Auth -->|No| Login[Login Page]
+  Login --> Auth
+  Auth -->|Yes| Router[Route Request]
+  Router --> API[/API Endpoint\]
+  Router --> Web[/Web Interface\]
+  API --> Validate[[Validate Input]]
+  Web --> Validate
+  Validate --> Check{Valid?}
+  Check -->|No| Error[Return 400]
+  Check -->|Yes| Process[Business Logic]
+  Process -.->|async| Notify[Send Notification]
+  Process --> Cache{{Cache Layer}}
+  Cache <--> DB[(Database)]
+`)
+	// Every node the source names is drawn.
+	for _, label := range []string{
+		"Request", "Authenticated?", "Login Page", "Route Request",
+		"API Endpoint", "Web Interface", "Validate Input", "Valid?",
+		"Return 400", "Business Logic", "Send Notification", "Cache Layer",
+		"Database",
+	} {
+		if findShape(doc, label) == nil {
+			t.Errorf("node %q is missing (%s)", label, labels(doc))
+		}
+	}
+	// 13 nodes, and the edge count is the number of distinct links written.
+	if len(doc.Shapes) != 13 {
+		t.Errorf("got %d shapes, want 13 (%s)", len(doc.Shapes), labels(doc))
+	}
+	if len(doc.Connectors) != 14 {
+		t.Errorf("got %d connectors, want 14", len(doc.Connectors))
+	}
+	// The two pipe labels survive, and no other connector is labelled.
+	labelled := map[string]int{}
+	for _, c := range doc.Connectors {
+		labelled[c.Label]++
+	}
+	// "No" labels two different links (Auth->Login and Check->Error), and so
+	// does "Yes"; only "async" is used once.
+	if labelled["No"] != 2 || labelled["Yes"] != 2 || labelled["async"] != 1 {
+		t.Errorf("edge labels lost: %v", labelled)
+	}
+	// "Cache <--> DB" carries an arrowhead at both ends.
+	cache, db := findShape(doc, "Cache Layer"), findShape(doc, "Database")
+	found := false
+	for _, c := range doc.Connectors {
+		if (c.FromShape == cache.ID && c.ToShape == db.ID) ||
+			(c.FromShape == db.ID && c.ToShape == cache.ID) {
+			found = true
+			if !c.ArrowStart || !c.ArrowEnd {
+				t.Errorf("<--> should carry arrowheads at both ends: %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Error("the Cache<->DB link is missing")
+	}
+	checkConnectorsResolve(t, doc, true)
+}
+
+// TestLayoutSpreadsCrowdedPorts checks mermaid's port spreading: a side of a
+// node carrying several edges gives each of them its own connection point, at
+// the port pitch and ordered by the rank position of the node it leads to.
+func TestLayoutSpreadsCrowdedPorts(t *testing.T) {
+	doc := mustParse(t, `flowchart TB
+  A -->|alpha| B
+  A -->|beta| C
+  A -->|gamma| D
+`)
+	a := shapeWithLabel(t, doc, "A")
+	if len(a.Connections) <= 4 {
+		t.Fatalf("a fan of three edges left A with %d connection points, want spread ports",
+			len(a.Connections))
+	}
+	// The spread points come after the four defaults, all on the bottom side,
+	// and none of them sits on a corner.
+	var xs []int
+	for _, cp := range a.Connections[4:] {
+		if cp.Side != model.SideBottom {
+			t.Errorf("a fan port landed on side %v, want bottom", cp.Side)
+		}
+		xs = append(xs, cp.OffsetX)
+		if cp.OffsetX < cellCorner || cp.OffsetX > a.Width-1-cellCorner {
+			t.Errorf("port at %d is on a corner of a %d wide box", cp.OffsetX, a.Width)
+		}
+	}
+	for i := 1; i < len(xs); i++ {
+		if gap := xs[i] - xs[i-1]; gap < cellPortPitch {
+			t.Errorf("ports %d and %d are %d apart, want at least %d",
+				xs[i-1], xs[i], gap, cellPortPitch)
+		}
+	}
+	// Each of the three edges leaves through a different port.
+	seen := map[int]bool{}
+	for _, c := range doc.Connectors {
+		if c.FromShape != a.ID {
+			continue
+		}
+		if seen[c.FromPoint] {
+			t.Errorf("two edges of the fan share source port %d", c.FromPoint)
+		}
+		seen[c.FromPoint] = true
+	}
+	if len(seen) != 3 {
+		t.Errorf("the fan uses %d distinct ports, want 3", len(seen))
+	}
+}
+
+// TestLayoutLongEdgesGetTheirOwnLane checks that an edge spanning more than one
+// rank is routed through the rank it skips rather than straight across the
+// nodes in it.
+func TestLayoutLongEdgesGetTheirOwnLane(t *testing.T) {
+	// D is three ranks below A, with B and C in between.
+	doc := mustParse(t, `flowchart TD
+  A --> D
+  A --> B
+  B --> C
+  C --> D
+`)
+	a, d := shapeWithLabel(t, doc, "A"), shapeWithLabel(t, doc, "D")
+	var long *model.Connector
+	for i := range doc.Connectors {
+		if c := &doc.Connectors[i]; (c.FromShape == a.ID && c.ToShape == d.ID) ||
+			(c.FromShape == d.ID && c.ToShape == a.ID) {
+			long = c
+		}
+	}
+	if long == nil {
+		t.Fatal("the A->D edge is missing")
+	}
+	if len(long.Waypoints) == 0 {
+		t.Error("an edge spanning three ranks was routed with no waypoints")
+	}
+	// Every waypoint has to sit in a rank the edge is allowed to pass through,
+	// never inside the shape of a node it is not attached to.
+	for _, s := range doc.Shapes {
+		if s.ID == a.ID || s.ID == d.ID {
+			continue
+		}
+		for _, wp := range long.Waypoints {
+			if wp.X >= s.X && wp.X < s.X+s.Width && wp.Y >= s.Y && wp.Y < s.Y+s.Height {
+				t.Errorf("a waypoint at (%d,%d) lands inside %q",
+					wp.X, wp.Y, strings.Join(s.Content, "|"))
+			}
+		}
+	}
+}
+
+// TestLayoutRanksFollowDirection checks the ranking itself: in a top-down graph
+// every forward edge points downwards, and in a left-to-right graph every
+// forward edge points rightwards.
+func TestLayoutRanksFollowDirection(t *testing.T) {
+	const src = `flowchart %s
+  A --> B
+  B --> C
+  C --> D
+  C --> E
+`
+	for _, dir := range []Direction{DirTopDown, DirBottomUp, DirLeftRight, DirRightLeft} {
+		doc := mustParse(t, strings.Replace(src, "%s", dir.String(), 1))
+		nodes := map[string]*model.Shape{}
+		for _, name := range []string{"A", "B", "C", "D", "E"} {
+			nodes[name] = findShape(doc, name)
+		}
+		vertical := dir == DirTopDown || dir == DirBottomUp
+		forward := func(a, b *model.Shape) bool {
+			if vertical {
+				if dir == DirTopDown {
+					return a.Y < b.Y
+				}
+				return a.Y > b.Y
+			}
+			if dir == DirLeftRight {
+				return a.X < b.X
+			}
+			return a.X > b.X
+		}
+		for _, pair := range [][2]string{{"A", "B"}, {"B", "C"}, {"C", "D"}, {"C", "E"}} {
+			a, b := nodes[pair[0]], nodes[pair[1]]
+			if !forward(a, b) {
+				t.Errorf("%v: %s -> %s does not step forwards (%d,%d) -> (%d,%d)",
+					dir, pair[0], pair[1], a.X, a.Y, b.X, b.Y)
+			}
+		}
+		// D and E share a rank, so they sit on one row (or one column).
+		d, e := nodes["D"], nodes["E"]
+		if vertical && d.Y != e.Y {
+			t.Errorf("%v: siblings on rows %d and %d", dir, d.Y, e.Y)
+		}
+		if !vertical && d.X != e.X {
+			t.Errorf("%v: siblings on columns %d and %d", dir, d.X, e.X)
+		}
+	}
+}
+
+// TestLayoutLabelWrap checks that a label longer than mermaid's wrap width is
+// broken up rather than run off the edge of the drawing.
+func TestLayoutLabelWrap(t *testing.T) {
+	doc := mustParse(t, "flowchart TD\n  A[a label far too long to sit on one line of a terminal diagram]\n")
+	s := doc.Shapes[0]
+	if len(s.Content) < 2 {
+		t.Fatalf("the long label was left on %d line(s)", len(s.Content))
+	}
+	for _, line := range s.Content {
+		if w := runewidthWidth(line); w > cellLabelWrap {
+			t.Errorf("line %q is %d cells, want at most %d", line, w, cellLabelWrap)
+		}
+	}
+}
+
+// runewidthWidth is the display width of a line.
+func runewidthWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		if r == '\t' {
+			continue
+		}
+		w++
+	}
+	return w
+}
