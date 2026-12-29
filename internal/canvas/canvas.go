@@ -232,9 +232,10 @@ func (c *Canvas) VisibleBounds() (minX, minY, maxX, maxY int) {
 	return c.ViewportX, c.ViewportY, c.ViewportX + c.ViewportW - 1, c.ViewportY + c.ViewportH - 1
 }
 
-// EnsureSize grows the canvas so that every shape and freehand cell fits, and
-// shifts content out of negative coordinates so the whole drawing is
-// addressable. Keep a document's Width/Height in sync with the canvas.
+// EnsureSize grows the canvas so that every shape, freehand cell and connector
+// route fits, and shifts content out of negative coordinates so the whole
+// drawing is addressable. Keep a document's Width/Height in sync with the
+// canvas.
 func (c *Canvas) EnsureSize() {
 	var hasContent bool
 	minX, minY := 0, 0
@@ -265,6 +266,34 @@ func (c *Canvas) EnsureSize() {
 		}
 		if s.Y+s.Height > maxY {
 			maxY = s.Y + s.Height
+		}
+	}
+
+	// A connector's waypoints are part of the drawing: a verbatim route (a
+	// mermaid import) is drawn through them as-is, so they can sit outside the
+	// boxes they link. Counting them keeps the canvas from being too small to
+	// scroll to them, and keeps the shift below from leaving a route half off
+	// the canvas.
+	for i := range c.Doc.Connectors {
+		for _, p := range c.Doc.Connectors[i].Waypoints {
+			if !hasContent {
+				hasContent = true
+				minX, minY = p.X, p.Y
+				maxX, maxY = p.X, p.Y
+				continue
+			}
+			if p.X < minX {
+				minX = p.X
+			}
+			if p.Y < minY {
+				minY = p.Y
+			}
+			if p.X > maxX {
+				maxX = p.X
+			}
+			if p.Y > maxY {
+				maxY = p.Y
+			}
 		}
 	}
 
@@ -301,6 +330,13 @@ func (c *Canvas) EnsureSize() {
 		for i := range c.Doc.Shapes {
 			c.Doc.Shapes[i].X += shift
 		}
+		// Connector waypoints share the shapes' coordinate space, so a route
+		// has to move with the boxes it links.
+		for i := range c.Doc.Connectors {
+			for j := range c.Doc.Connectors[i].Waypoints {
+				c.Doc.Connectors[i].Waypoints[j].X += shift
+			}
+		}
 		c.shiftCellsX(shift)
 		maxX += shift
 	}
@@ -308,6 +344,11 @@ func (c *Canvas) EnsureSize() {
 		shift := -minY
 		for i := range c.Doc.Shapes {
 			c.Doc.Shapes[i].Y += shift
+		}
+		for i := range c.Doc.Connectors {
+			for j := range c.Doc.Connectors[i].Waypoints {
+				c.Doc.Connectors[i].Waypoints[j].Y += shift
+			}
 		}
 		c.shiftCellsY(shift)
 		maxY += shift

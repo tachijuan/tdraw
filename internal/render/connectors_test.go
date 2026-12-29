@@ -541,3 +541,183 @@ func TestRenderConnectorNoLabelLeavesLineIntact(t *testing.T) {
 		t.Errorf("line between boxes mangled without a label: %q", line)
 	}
 }
+
+// TestArrowheadStandsClearOfSlant checks the bidirectional edge between two
+// hexagons: the slanted outline cells the ports sit beside survive, and each
+// arrowhead stands on the horizontal run at least one cell clear of the slant
+// instead of sitting on it.
+func TestArrowheadStandsClearOfSlant(t *testing.T) {
+	doc := model.NewDocument()
+	// Two hexagons side by side; their middle rows are the widest, so the
+	// facing right/left ports sit on or right against the drawn diagonals.
+	left := model.NewShape(model.ShapeHexagon, 2, 0, 14, 5)
+	left.BorderStyle = model.BorderSingle
+	left.SetContent([]string{"AAAAAA"})
+	right := model.NewShape(model.ShapeHexagon, 22, 0, 14, 5)
+	right.BorderStyle = model.BorderSingle
+	right.SetContent([]string{"BBBBBB"})
+	doc.AddShape(left)
+	doc.AddShape(right)
+	conn := model.NewConnector(left.ID, 1, right.ID, 3) // right -> left
+	conn.ArrowStart = true
+	doc.AddConnector(conn)
+	doc.Width, doc.Height = 40, 6
+
+	buf := renderDoc(t, doc)
+	mid := buf.ToLines()[2]
+
+	// The slants the ports attach to survive: the left hexagon's right slant
+	// and the right hexagon's left slant keep their glyphs.
+	if got := runeAt(mid, left.X+left.Width-1); got != '\\' {
+		t.Errorf("left hexagon's right slant = %q, want \\ (overwritten by the route)\n%s", got, buf.ToText())
+	}
+	if got := runeAt(mid, right.X); got != '/' {
+		t.Errorf("right hexagon's left slant = %q, want / (overwritten by the route)\n%s", got, buf.ToText())
+	}
+	// The cell beside each slant is blank: the arrowheads stand clear of them.
+	if got := runeAt(mid, left.X+left.Width); got != ' ' {
+		t.Errorf("cell beside the left slant = %q, want a blank gap\n%s", got, buf.ToText())
+	}
+	if got := runeAt(mid, right.X-1); got != ' ' {
+		t.Errorf("cell beside the right slant = %q, want a blank gap\n%s", got, buf.ToText())
+	}
+	// The arrowheads sit on the run, pointing at their shapes.
+	if got := runeAt(mid, left.X+left.Width+1); got != '◀' {
+		t.Errorf("cell one past the left slant = %q, want ◀ pointing at the left hexagon\n%s", got, buf.ToText())
+	}
+	if got := runeAt(mid, right.X-2); got != '▶' {
+		t.Errorf("cell one before the right slant = %q, want ▶ pointing at the right hexagon\n%s", got, buf.ToText())
+	}
+}
+
+// TestArrowheadStartPointsAtItsShape checks the arrowhead at a connector's
+// start end points back at the source shape when the route starts ON the
+// source's border: the border keeps its glyph as a tee and the head steps onto
+// the line pointing at it.
+func TestArrowheadStartPointsAtItsShape(t *testing.T) {
+	doc := model.NewDocument()
+	a := model.NewShape(model.ShapeRect, 0, 0, 3, 3)
+	b := model.NewShape(model.ShapeRect, 7, 0, 3, 3)
+	// An extra right-side port ON the source's border cell (2,1). AddShape
+	// stores a copy, so everything is set before it.
+	a.EnsureDefaultConnections()
+	a.Connections = append(a.Connections, model.ConnectionPoint{Side: model.SideRight, OffsetX: 2, OffsetY: 1})
+	doc.AddShape(a)
+	doc.AddShape(b)
+	conn := model.NewConnector(a.ID, 4, b.ID, 3)
+	conn.ArrowStart = true
+	doc.AddConnector(conn)
+
+	buf := renderDoc(t, doc)
+
+	// The head steps onto the line at (3,1) pointing back at the border, and
+	// the border cell keeps a line glyph (merged with the route into a tee).
+	if c, _ := buf.Get(3, 1); c.Rune != '◀' {
+		t.Errorf("head cell = %q, want ◀ pointing at the source\n%s", c.Rune, buf.ToText())
+	}
+	if c, _ := buf.Get(2, 1); c.Rune != '├' {
+		t.Errorf("border cell = %q, want ├ (the border merged with the route)\n%s", c.Rune, buf.ToText())
+	}
+}
+
+// TestArrowheadSurvivesLaterLines checks that an arrowhead is not painted over
+// by a connector drawn after it: RenderConnectors draws every line first and
+// every head last.
+func TestArrowheadSurvivesLaterLines(t *testing.T) {
+	doc := model.NewDocument()
+	a := model.NewShape(model.ShapeRect, 0, 2, 3, 3)
+	b := model.NewShape(model.ShapeRect, 10, 2, 3, 3)
+	doc.AddShape(a)
+	doc.AddShape(b)
+	// The bidirectional edge runs along row 3 and ends with its arrowhead on
+	// the line cell (9,3), one cell short of b's border.
+	bi := model.NewConnector(a.ID, 1, b.ID, 3)
+	bi.ArrowStart = true
+	doc.AddConnector(bi)
+	// A second connector crosses that cell vertically, drawn after the first.
+	top := model.NewShape(model.ShapeRect, 8, 0, 3, 2)
+	bottom := model.NewShape(model.ShapeRect, 8, 5, 3, 2)
+	doc.AddShape(top)
+	doc.AddShape(bottom)
+	doc.AddConnector(model.NewConnector(top.ID, 2, bottom.ID, 0))
+
+	buf := renderDoc(t, doc)
+
+	if got := runeAt(buf.ToLines()[3], 9); got != '▶' {
+		t.Errorf("the arrowhead at (9,3) = %q, want it to survive the crossing line\n%s",
+			got, buf.ToText())
+	}
+}
+
+// TestDiagonalPathCellsAllCarryTheSlash checks a long 45-degree segment: every
+// cell of it draws the slash, not just its endpoints — the cells in between
+// used to come out as stray dots.
+func TestDiagonalPathCellsAllCarryTheSlash(t *testing.T) {
+	path := []connector.Pt{{X: 0, Y: 0}, {X: 5, Y: 5}}
+	buf := NewCellBuffer(6, 6)
+	NewRenderer().RenderConnectorPath(buf, path, model.ConnectorSolid, false, false, "")
+	for y := 0; y <= 5; y++ {
+		c, _ := buf.Get(y, y)
+		if c.Rune != '\\' {
+			t.Errorf("diagonal cell (%d,%d) = %q, want \\\n%s", y, y, c.Rune, buf.ToText())
+		}
+	}
+	if strings.Contains(buf.ToText(), "·") {
+		t.Errorf("a diagonal left a stray dot:\n%s", buf.ToText())
+	}
+}
+
+// TestDashedCornerSurvives checks a dashed L-shaped route: the corner where it
+// turns is kept even when the dash pattern would drop it, so neither leg ends
+// pointing at empty space.
+func TestDashedCornerSurvives(t *testing.T) {
+	path := []connector.Pt{{X: 0, Y: 0}, {X: 6, Y: 0}, {X: 6, Y: 4}}
+	buf := NewCellBuffer(7, 5)
+	NewRenderer().RenderConnectorPath(buf, path, model.ConnectorDashed, false, false, "")
+	if c, _ := buf.Get(6, 0); c.Rune != '┐' {
+		t.Errorf("the dashed corner = %q, want ┐\n%s", c.Rune, buf.ToText())
+	}
+}
+
+// TestFallbackLabelAvoidsOccupiedRow checks that a label whose run is too
+// short to hold it does not stack onto a row another connector occupies: it
+// moves to a free row beside its own route instead.
+func TestFallbackLabelAvoidsOccupiedRow(t *testing.T) {
+	doc := model.NewDocument()
+	// A short edge whose two-cell run cannot hold "Valid".
+	a := model.NewShape(model.ShapeRect, 4, 0, 5, 3)
+	b := model.NewShape(model.ShapeRect, 6, 8, 5, 3)
+	doc.AddShape(a)
+	doc.AddShape(b)
+	short := model.NewConnector(a.ID, 2, b.ID, 0)
+	short.Label = "Valid"
+	doc.AddConnector(short)
+	// A neighbour whose line runs along the row above the short edge's run.
+	c := model.NewShape(model.ShapeRect, 0, 4, 3, 3)
+	d := model.NewShape(model.ShapeRect, 12, 4, 3, 3)
+	doc.AddShape(c)
+	doc.AddShape(d)
+	doc.AddConnector(model.NewConnector(c.ID, 1, d.ID, 3))
+
+	buf := renderDoc(t, doc)
+	text := buf.ToText()
+	if !strings.Contains(text, "Valid") {
+		t.Fatalf("the label is missing:\n%s", text)
+	}
+	// The row the neighbour's line runs on (y=5) must not carry the label:
+	// it used to stack there and butt straight into the line's dashes.
+	for y, line := range strings.Split(text, "\n") {
+		if y == 5 && strings.Contains(line, "Valid") {
+			t.Errorf("the label stacked onto the neighbour's line row:\n%s", text)
+		}
+	}
+}
+
+// runeAt returns the rune at column x of a rendered line.
+func runeAt(line string, x int) rune {
+	rs := []rune(line)
+	if x < 0 || x >= len(rs) {
+		return 0
+	}
+	return rs[x]
+}

@@ -259,3 +259,25 @@ func TestMermaidShapesConnect(t *testing.T) {
 		t.Errorf("removing a shape left %d connector(s)", len(doc.Connectors))
 	}
 }
+
+// TestSlantedOutlineChainsRowToRow checks the slanted shapes' diagonals move at
+// most one column per row, so the outline the renderer draws from the insets
+// chains corner to corner instead of breaking into gaps: a slant of two columns
+// per row draws a single "/" or "\" per row with a hole between them.
+func TestSlantedOutlineChainsRowToRow(t *testing.T) {
+	for _, typ := range []ShapeType{ShapeHexagon, ShapeTrapezoid} {
+		for _, wh := range [][2]int{{16, 5}, {17, 5}, {18, 7}, {20, 6}, {40, 5}, {15, 10}, {30, 8}} {
+			s := NewShape(typ, 0, 0, wh[0], wh[1])
+			for row := 1; row < s.Height; row++ {
+				d := s.RowLeftInset(row) - s.RowLeftInset(row-1)
+				if d < 0 {
+					d = -d
+				}
+				if d > 1 {
+					t.Errorf("%v %dx%d: rows %d and %d insets differ by %d, want at most 1: "+
+						"the drawn slant would break\n", typ, wh[0], wh[1], row-1, row, d)
+				}
+			}
+		}
+	}
+}

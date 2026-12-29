@@ -226,6 +226,16 @@ func rowSlant(w, h, row int, symmetric bool) int {
 	if symmetric {
 		// Hexagon: narrow at top and bottom, widest in the middle.
 		// Row 0 and row h-1 have max inset, row h/2 has 0 inset.
+		//
+		// The slant runs from a tip row to the middle row — only (h-1)/2 rows —
+		// so the inset is capped at that many cells. Above the cap the drawn
+		// edge would move more than one column per row, and a slant drawn as a
+		// single "/" or "\" per row chains corner to corner only at one column
+		// per row: past it the outline breaks into gaps instead of reading as
+		// one shape.
+		if max := (h - 1) / 2; inset > max {
+			inset = max
+		}
 		d := 2*row - (h - 1)
 		if d < 0 {
 			d = -d

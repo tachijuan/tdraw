@@ -964,19 +964,13 @@ func (l *layered) waypoints(ei int, from, to *model.Shape) []model.Point {
 		return []model.Point{{X: fx, Y: lane}, {X: tx, Y: lane}}
 	}
 
-	// A long edge follows the lanes its dummies were given, one corner per
-	// skipped rank, so it travels down beside the nodes instead of through them.
+	// A long edge follows the lane its dummies were given: a stub out of the
+	// source, a run across to the lane, the run down the lane, a run across to
+	// the target's column and a stub into the target. Every leg is orthogonal,
+	// so the lane touches both shapes instead of fragmenting into a diagonal
+	// jump at each end.
 	if len(l.chains[ei]) > 2 {
-		var pts []model.Point
-		for _, gi := range l.chains[ei][1 : len(l.chains[ei])-1] {
-			g := l.nodes[gi]
-			if vertical {
-				pts = append(pts, model.Point{X: g.cross, Y: g.prim + g.h/2})
-			} else {
-				pts = append(pts, model.Point{X: g.prim + g.h/2, Y: g.cross})
-			}
-		}
-		if len(pts) > 0 {
+		if pts := l.laneRoute(ei, fx, fy, tx, ty, vertical); len(pts) > 0 {
 			return pts
 		}
 	}
@@ -991,6 +985,105 @@ func (l *layered) waypoints(ei int, from, to *model.Shape) []model.Point {
 		return []model.Point{{X: t, Y: fy}, {X: t, Y: ty}}
 	}
 	return nil
+}
+
+// laneRoute builds the corners of the orthogonal route a long, dummy-carried
+// edge follows: a stub out of the source, a run across to the lane its dummies
+// mark, the run down the lane, a run across to the target's column and a stub
+// into the target. Handing the renderer only the lane's own points would leave
+// the first and last leg diagonal, which the router draws as a bare jump — an
+// isolated cell at each end and a lane that touches neither shape.
+func (l *layered) laneRoute(ei, fx, fy, tx, ty int, vertical bool) []model.Point {
+	dummies := l.chains[ei][1 : len(l.chains[ei])-1]
+	lane := l.nodes[dummies[0]].cross
+
+	// Work in (along, cross) coordinates: "along" is the axis the layout flows
+	// along (rows for a top-down graph, columns for a left-right one) and
+	// "cross" the other. The lane is a constant-cross column or row.
+	fromA, fromC, toA, toC := fx, fy, tx, ty
+	if vertical {
+		fromA, fromC, toA, toC = fy, fx, ty, tx
+	}
+	step := 1
+	if toA < fromA {
+		step = -1
+	}
+	// The source-side elbow sits in the gap beside the source, the target-side
+	// one in the gap beside the target.
+	a0 := l.elbow(ei, fromA+step, step, fromC, lane, toA)
+	a1 := l.elbow(ei, toA-step, -step, toC, lane, fromA)
+	if vertical {
+		return []model.Point{
+			{X: fx, Y: a0},
+			{X: lane, Y: a0},
+			{X: lane, Y: a1},
+			{X: tx, Y: a1},
+		}
+	}
+	return []model.Point{
+		{X: a0, Y: fy},
+		{X: a0, Y: lane},
+		{X: a1, Y: lane},
+		{X: a1, Y: ty},
+	}
+}
+
+// elbow scans from start towards limit and returns the first coordinate the
+// horizontal run of a long edge may turn on: one no shape occupies across the
+// run's cross span and no other edge's track uses across an overlapping span.
+// It returns start when no such coordinate exists, so the route degrades to
+// the nearest gap row instead of failing.
+func (l *layered) elbow(ei, start, step, portCross, lane, limit int) int {
+	lo, hi := portCross, lane
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	for a := start; (a-limit)*step < 0; a += step {
+		if l.elbowClear(ei, a, lo, hi) {
+			return a
+		}
+	}
+	return start
+}
+
+// elbowClear reports whether the along-axis coordinate a is free for a
+// horizontal run spanning [lo,hi] in cross coordinates: no shape occupies it
+// there, and no other edge's track runs along it across an overlapping span.
+func (l *layered) elbowClear(ei, a, lo, hi int) bool {
+	vertical := l.p.dir.vertical()
+	for i := range l.shapes {
+		s := l.shapes[i]
+		// (aLo,aHi) is the shape's span along the flow axis, (cLo,cHi) its span
+		// across it.
+		var aLo, aHi, cLo, cHi int
+		if vertical {
+			aLo, aHi, cLo, cHi = s.Y, s.Y+s.Height-1, s.X, s.X+s.Width-1
+		} else {
+			aLo, aHi, cLo, cHi = s.X, s.X+s.Width-1, s.Y, s.Y+s.Height-1
+		}
+		if a >= aLo && a <= aHi && lo <= cHi && cLo <= hi {
+			return false
+		}
+	}
+	for ej := range l.p.edges {
+		if ej == ei || l.trackOf[ej] < 0 {
+			continue
+		}
+		e := l.p.edges[ej]
+		fx, fy := l.shapes[e.from].ConnectionPointWorldPos(l.ports[ej][0])
+		tx, ty := l.shapes[e.to].ConnectionPointWorldPos(l.ports[ej][1])
+		tlo, thi := fx, tx
+		if !vertical {
+			tlo, thi = fy, ty
+		}
+		if tlo > thi {
+			tlo, thi = thi, tlo
+		}
+		if l.trackOf[ej] == a && lo <= thi && tlo <= hi {
+			return false
+		}
+	}
+	return true
 }
 
 // primaryNegated reports whether the layout's main axis runs against the

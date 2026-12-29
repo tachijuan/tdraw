@@ -112,7 +112,9 @@ go test ./...
 - `Ctrl+Shift+S` — save as (prompts for a name even when the document
   already has one)
 - `Ctrl+Z` / `Ctrl+Y` — undo / redo
-- `Ctrl+L` — cycle text alignment; `Esc` — exit any mode to select
+- `Ctrl+L` — redraw the screen (clears garbled terminal output and repaints
+  the whole frame; while a text box is being edited it cycles the alignment
+  instead); `Esc` — exit any mode to select
 
 ### Freehand Tools
 - `,` / `.` — step the drawing character toward the denser / lighter end of the
@@ -124,6 +126,7 @@ go test ./...
 ### Navigation & View
 - Arrow keys / `PgUp` / `PgDn` — scroll; **Home** — reset viewport
 - Mouse wheel and click support
+- `Ctrl+L` — force a full repaint, for when the terminal output is garbled
 - `m` — toggle pure-ASCII / extended glyph mode
 - `q` — quit (confirmation modal if the document is dirty)
 

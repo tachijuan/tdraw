@@ -73,14 +73,29 @@ func arrowHead(d connector.Dir) rune {
 // into the border instead of overwriting it, and an arrowhead sits on the line
 // cell just outside the border rather than on the shape itself.
 func (r *Renderer) RenderConnector(buf *CellBuffer, conn *model.Connector, doc *model.Document) {
-	r.renderConnectorRoute(buf, conn, doc, true)
+	r.renderConnectorRoute(buf, conn, doc, true, routePassAll)
 }
 
-// renderConnectorRoute draws one connector's route and, when withLabel is
-// true, its label on top of it. RenderConnectors calls it with withLabel false
-// for every connector first and then draws the labels itself, so no route can
-// erode a label drawn earlier.
-func (r *Renderer) renderConnectorRoute(buf *CellBuffer, conn *model.Connector, doc *model.Document, withLabel bool) {
+// routePass selects the part of a connector's route renderConnectorRoute
+// paints. A batch draw goes through in three passes — every connector's line
+// cells, then every connector's arrowheads, then the labels — so no later
+// line can paint over an earlier connector's arrowhead and no route can erode
+// a label drawn earlier.
+type routePass int
+
+const (
+	// routePassAll draws the line cells and the arrowheads together.
+	routePassAll routePass = iota
+	// routePassLines draws only the line cells.
+	routePassLines
+	// routePassHeads draws only the arrowheads.
+	routePassHeads
+)
+
+// renderConnectorRoute draws one connector's route, restricted to the part
+// routePass selects, and — when withLabel is true and the pass is
+// routePassAll — its label on top of it.
+func (r *Renderer) renderConnectorRoute(buf *CellBuffer, conn *model.Connector, doc *model.Document, withLabel bool, pass routePass) {
 	if r == nil || buf == nil || conn == nil || doc == nil {
 		return
 	}
@@ -89,8 +104,26 @@ func (r *Renderer) renderConnectorRoute(buf *CellBuffer, conn *model.Connector, 
 		return
 	}
 	fg := connectorColor(doc, conn)
-	r.drawRoute(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, fg,
-		r.shapeOutlineGlyphs(doc.GetShape(conn.FromShape)), r.shapeOutlineGlyphs(doc.GetShape(conn.ToShape)))
+	cells, diag := expandPath(path)
+	if len(cells) == 0 {
+		return
+	}
+	if len(cells) == 1 {
+		// A degenerate route: mark the single cell instead of drawing arrows
+		// around a line of zero length.
+		if pass != routePassHeads {
+			buf.Set(cells[0].X, cells[0].Y, Cell{Rune: '·', FGColor: fg})
+		}
+		return
+	}
+	fromOutline := r.shapeOutlineGlyphs(doc.GetShape(conn.FromShape))
+	toOutline := r.shapeOutlineGlyphs(doc.GetShape(conn.ToShape))
+	if pass != routePassHeads {
+		r.drawRouteLines(buf, cells, diag, conn.Style, fg, fromOutline, toOutline)
+	}
+	if pass != routePassLines {
+		r.drawRouteHeads(buf, cells, conn.ArrowStart, conn.ArrowEnd, fg, fromOutline, toOutline)
+	}
 	if withLabel && conn.Label != "" {
 		r.renderConnectorLabel(buf, path, conn.Label, fg)
 	}
@@ -171,31 +204,103 @@ func (r *Renderer) renderConnectorLabel(buf *CellBuffer, path []connector.Pt, la
 			return
 		}
 	}
-	// Fallback: the last line sits just above the connector and the rest stack
-	// upwards, so a multi-line label still reads top to bottom.
+	// Fallback: the label stacks beside the connector, centred on its middle,
+	// on a row that is free of other drawing — the row above the route when it
+	// is, else the rows below and further out. A row only counts as free when
+	// no cell of the text carries another connector's or a shape's glyph; the
+	// route's own cells are free, so a label sitting on its own line reads as
+	// part of it.
 	mid := cells[len(cells)/2]
+	y := fallbackRow(buf, cells, mid, lines)
+	onPath := make(map[connector.Pt]bool, len(cells))
+	for _, p := range cells {
+		onPath[p] = true
+	}
 	for i, line := range lines {
 		line = strings.TrimRight(line, " \t")
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		y := mid.Y - labelRows - (len(lines) - 1 - i)
+		yy := y - (len(lines) - 1 - i)
 		startX := mid.X - runewidth.StringWidth(line)/2
+		lw := runewidth.StringWidth(line)
+		// A blank cell on each side of the text where the cell is free or
+		// carries this connector's own line, the way an inline label breaks
+		// its line — without erasing a neighbour's glyph.
+		for _, x := range [2]int{startX - 1, startX + lw} {
+			if c, ok := buf.Get(x, yy); ok && (c.Blank() || onPath[connector.Pt{X: x, Y: yy}]) {
+				blankCell(buf, connector.Pt{X: x, Y: yy})
+			}
+		}
 		for j, rn := range []rune(line) {
-			buf.Set(startX+j, y, Cell{Rune: rn, FGColor: fg})
+			buf.Set(startX+j, yy, Cell{Rune: rn, FGColor: fg})
 		}
 	}
+}
+
+// fallbackRow returns the row the stacked label's last line sits on: the first
+// candidate row, scanning outwards from the route (above first, then below),
+// whose text cells are all free. It returns the row above the route when no
+// candidate is free, so the label still lands next to its own connector.
+func fallbackRow(buf *CellBuffer, cells []connector.Pt, mid connector.Pt, lines []string) int {
+	own := make(map[connector.Pt]bool, len(cells))
+	for _, p := range cells {
+		own[p] = true
+	}
+	// spans[k] is the row offset of one label line above the anchor row and
+	// the cell span its text occupies there.
+	type span struct{ dy, x0, x1 int }
+	var spans []span
+	for i, line := range lines {
+		t := strings.TrimRight(line, " \t")
+		if strings.TrimSpace(t) == "" {
+			continue
+		}
+		w := runewidth.StringWidth(t)
+		spans = append(spans, span{-(len(lines) - 1 - i), mid.X - w/2, mid.X - w/2 + w - 1})
+	}
+	if len(spans) == 0 {
+		return mid.Y - labelRows
+	}
+	free := func(y int) bool {
+		for _, s := range spans {
+			row := y + s.dy
+			if row < 0 || row >= buf.Height {
+				return false
+			}
+			for x := s.x0; x <= s.x1; x++ {
+				c, ok := buf.Get(x, row)
+				if ok && !c.Blank() && !own[connector.Pt{X: x, Y: row}] {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	// Scan a couple of rows out on each side of the route; further out the
+	// label drifts away from the connector it belongs to (and can land inside
+	// an unrelated shape's empty interior), so the row above the route stays
+	// the last resort.
+	for d := 1; d <= labelRows+1; d++ {
+		for _, y := range [2]int{mid.Y - labelRows - (d - 1), mid.Y + labelRows + (d - 1)} {
+			if free(y) {
+				return y
+			}
+		}
+	}
+	return mid.Y - labelRows
 }
 
 // placeLabelInline centres text on the longest straight horizontal run of a
 // route and breaks the line around it, returning false when no run is at least
 // two cells longer than the text (the caller then falls back to placing the
-// label above the line).
+// label off the line).
 //
 // A run is a maximal stretch of consecutive path cells that are straight
 // horizontal: their left and right neighbours are on the route and neither of
 // their vertical neighbours is. Corner, attachment and arrowhead cells are
-// therefore never part of a run.
+// therefore never part of a run. The text is centred on the run's own extent,
+// whichever direction the route travels along it.
 func placeLabelInline(buf *CellBuffer, cells []connector.Pt, text, fg string) bool {
 	onPath := make(map[connector.Pt]bool, len(cells))
 	for _, p := range cells {
@@ -204,8 +309,10 @@ func placeLabelInline(buf *CellBuffer, cells []connector.Pt, text, fg string) bo
 	lw := runewidth.StringWidth(text)
 
 	// Find the longest straight run; ties go to the run nearest the route's
-	// middle, which is where a reader looks for the label.
-	bestStart, bestLen := -1, 0
+	// middle, which is where a reader looks for the label. bestX is the run's
+	// left-most cell: a route travelling right-to-left starts its runs at the
+	// right, and centring on the first cell would push the text past the run.
+	bestStart, bestLen, bestX := -1, 0, 0
 	mid := len(cells) / 2
 	for i := 0; i < len(cells); {
 		p := cells[i]
@@ -218,18 +325,22 @@ func placeLabelInline(buf *CellBuffer, cells []connector.Pt, text, fg string) bo
 			continue
 		}
 		start := i
+		minX := p.X
 		for i < len(cells) && cells[i].Y == p.Y &&
 			onPath[connector.Pt{X: cells[i].X - 1, Y: p.Y}] &&
 			onPath[connector.Pt{X: cells[i].X + 1, Y: p.Y}] &&
 			!onPath[connector.Pt{X: cells[i].X, Y: p.Y - 1}] &&
 			!onPath[connector.Pt{X: cells[i].X, Y: p.Y + 1}] {
+			if cells[i].X < minX {
+				minX = cells[i].X
+			}
 			i++
 		}
 		runLen := i - start
 		nearer := (runLen > bestLen) ||
 			(runLen == bestLen && abs(mid-(start+runLen/2)) < abs(mid-(bestStart+bestLen/2)))
 		if nearer && runLen >= lw+2 {
-			bestStart, bestLen = start, runLen
+			bestStart, bestLen, bestX = start, runLen, minX
 		}
 	}
 	if bestStart < 0 {
@@ -237,7 +348,7 @@ func placeLabelInline(buf *CellBuffer, cells []connector.Pt, text, fg string) bo
 	}
 
 	y := cells[bestStart].Y
-	startX := cells[bestStart].X + (bestLen-lw)/2
+	startX := bestX + (bestLen-lw)/2
 	// Break the line one cell on each side of the text, then draw the text.
 	buf.Set(startX-1, y, Cell{Rune: BlankRune})
 	buf.Set(startX+lw, y, Cell{Rune: BlankRune})
@@ -345,45 +456,144 @@ func (r *Renderer) drawRoute(buf *CellBuffer, path []connector.Pt, style model.C
 		buf.Set(cells[0].X, cells[0].Y, Cell{Rune: '·', FGColor: fg})
 		return
 	}
+	r.drawRouteLines(buf, cells, diag, style, fg, fromOutline, toOutline)
+	r.drawRouteHeads(buf, cells, arrowStart, arrowEnd, fg, fromOutline, toOutline)
+}
+
+// drawRouteLines draws the line cells of an expanded route.
+func (r *Renderer) drawRouteLines(buf *CellBuffer, cells []connector.Pt, diag map[connector.Pt]rune, style model.ConnectorStyle, fg string, fromOutline, toOutline map[connector.Pt]rune) {
+	if fg == "" {
+		fg = ColorConnector
+	}
 	onPath := make(map[connector.Pt]bool, len(cells))
 	for _, p := range cells {
 		onPath[p] = true
 	}
 
 	last := len(cells) - 1
+	// corners marks the cells where the route turns. A dashed or dotted line
+	// keeps them even when the pattern would drop them: a corner dropped from
+	// a dashed line splits it in two, leaving each leg pointing at empty space.
+	corners := make(map[connector.Pt]bool)
+	for i := 1; i+1 < len(cells); i++ {
+		a, b, c := cells[i-1], cells[i], cells[i+1]
+		d1 := connector.Pt{X: sign(b.X - a.X), Y: sign(b.Y - a.Y)}
+		d2 := connector.Pt{X: sign(c.X - b.X), Y: sign(c.Y - b.Y)}
+		if d1 != d2 {
+			corners[b] = true
+		}
+	}
 	for i, p := range cells {
-		// Dashed and dotted lines skip cells, but the two ends always stay so
-		// the line stays attached to its shapes and its arrowheads.
-		if i != 0 && i != last && !keepCell(i, last, style) {
+		// A terminal cell that lands on one of the shape's slanted outline
+		// cells keeps the shape's glyph: no line glyph merges into a slash,
+		// and overwriting it would break the outline the route attaches to.
+		if (i == 0 && isSlash(fromOutline[p])) || (i == last && isSlash(toOutline[p])) {
 			continue
+		}
+		// Dashed and dotted lines skip cells, but the two ends, every corner
+		// and every cell that already carries a line — another connector
+		// crossing this one, or a shape border — stay, so the line stays
+		// attached to its shapes, its turns survive and a crossing merges into
+		// a clean junction instead of a hole the line points at.
+		if i != 0 && i != last && !keepCell(i, last, style) && !corners[p] {
+			existing, ok := buf.Get(p.X, p.Y)
+			if !ok || existing.Blank() {
+				continue
+			}
+			if _, mergeable := glyphArms(existing.Rune); !mergeable {
+				continue
+			}
 		}
 		setLineCell(buf, p, connectorGlyph(p, onPath, diag[p]), armsOf(p, onPath), fg)
 	}
+}
 
+// drawRouteHeads draws the arrowheads of an expanded route. RenderConnectors
+// runs it for every connector only after every line cell is down, so a head is
+// never painted over by a line drawn later.
+func (r *Renderer) drawRouteHeads(buf *CellBuffer, cells []connector.Pt, arrowStart, arrowEnd bool, fg string, fromOutline, toOutline map[connector.Pt]rune) {
+	if fg == "" {
+		fg = ColorConnector
+	}
 	if arrowEnd {
-		// The head points the way the connector is travelling. When the route
-		// ends on the target's border, the head steps one cell back onto the
-		// line — still pointing at the border — so the border glyph (merged
-		// into a tee) survives.
-		if last >= 2 && toOutline[cells[last]] != 0 {
-			r.drawArrowHead(buf, cells[last-1],
-				connector.Pt{X: cells[last].X - cells[last-1].X, Y: cells[last].Y - cells[last-1].Y}, fg)
-		} else {
-			r.drawArrowHead(buf, cells[last],
-				connector.Pt{X: cells[last].X - cells[last-1].X, Y: cells[last].Y - cells[last-1].Y}, fg)
+		// The head points the way the connector is travelling, at the border it
+		// arrives at; see arrowHeadAt for where it is drawn.
+		if p, blank, hasBlank, d, ok := arrowHeadAt(cells, false, toOutline); ok {
+			if hasBlank {
+				blankCell(buf, blank)
+			}
+			r.drawArrowHead(buf, p, d, fg)
 		}
 	}
 	if arrowStart {
-		// The head at the start points back out of the line; likewise one cell
-		// onto the line when the route starts on the source's border.
-		if fromOutline[cells[0]] != 0 {
-			r.drawArrowHead(buf, cells[1],
-				connector.Pt{X: cells[1].X - cells[0].X, Y: cells[1].Y - cells[0].Y}, fg)
-		} else {
-			r.drawArrowHead(buf, cells[0],
-				connector.Pt{X: cells[0].X - cells[1].X, Y: cells[0].Y - cells[1].Y}, fg)
+		// The head at the start points back at the source shape; see
+		// arrowHeadAt for where it is drawn.
+		if p, blank, hasBlank, d, ok := arrowHeadAt(cells, true, fromOutline); ok {
+			if hasBlank {
+				blankCell(buf, blank)
+			}
+			r.drawArrowHead(buf, p, d, fg)
 		}
 	}
+}
+
+// isSlash reports whether rn is one of the two slanted outline glyphs. A line
+// glyph cannot merge into a slash, so a route touching one must not overwrite
+// it, and an arrowhead sitting right against it reads as standing on the slant.
+func isSlash(rn rune) bool { return rn == '/' || rn == '\\' }
+
+// blankCell empties a cell, keeping whatever background colour it carries.
+func blankCell(buf *CellBuffer, p connector.Pt) {
+	if c, ok := buf.Get(p.X, p.Y); ok {
+		buf.Set(p.X, p.Y, Cell{Rune: BlankRune, BGColor: c.BGColor})
+	}
+}
+
+// arrowHeadAt decides where the arrowhead at one end of a route is drawn, the
+// cell to blank to keep it clear of the shape, and the direction it points in.
+// atStart picks the route's first cell, otherwise its last; outline maps the
+// endpoint shape's border cells to the glyphs drawn there (nil when unknown).
+// The returned direction always points from the line towards the shape.
+//
+// A route that ends on the shape's border puts its head one cell back onto the
+// line, so the border glyph (merged into a tee) survives and the head still
+// points at the border. A head that would sit right against a slanted border
+// cell — the "/" or "\" of a hexagon, trapezoid or diamond, which no line
+// glyph merges into — steps one more cell back and blanks the cell between, on
+// a horizontal approach where the head would otherwise read as sitting on the
+// shape's slant instead of on the run approaching it. A route that ends one
+// cell short of the shape (the way a spread bottom or right port sits) earns
+// the same clearance when the cell beyond its end is a slant.
+func arrowHeadAt(cells []connector.Pt, atStart bool, outline map[connector.Pt]rune) (connector.Pt, connector.Pt, bool, connector.Pt, bool) {
+	i := 0
+	step := 1
+	if !atStart {
+		i = len(cells) - 1
+		step = -1
+	}
+	term, next := cells[i], cells[i+step]
+	toward := connector.Pt{X: term.X - next.X, Y: term.Y - next.Y}
+	horizontal := term.Y == next.Y
+
+	if g := outline[term]; g != 0 {
+		// The route ends on the border: the head steps onto the line.
+		head, blank := next, connector.Pt{}
+		hasBlank := false
+		if horizontal && isSlash(g) && i+2*step >= 0 && i+2*step < len(cells) {
+			// Stand clear of the slant: one more cell back, blanking the cell
+			// between the head and the shape.
+			head, blank, hasBlank = cells[i+2*step], next, true
+		}
+		return head, blank, hasBlank, toward, true
+	}
+	// The route ends off the border. A slanted border cell right beyond the
+	// end still earns the head the same clearance.
+	if horizontal {
+		if g := outline[connector.Pt{X: term.X + toward.X, Y: term.Y + toward.Y}]; isSlash(g) {
+			return next, term, true, toward, true
+		}
+	}
+	return term, connector.Pt{}, false, toward, true
 }
 
 // armsOf returns the set of orthogonal neighbours of p that the route occupies:
@@ -448,15 +658,25 @@ func expandPath(path []connector.Pt) ([]connector.Pt, map[connector.Pt]rune) {
 			cells = append(cells, b)
 			continue
 		}
-		if rn, isDiag := diagonalGlyph(dx, dy); isDiag {
+		// The glyph follows the step, not the segment: a long 45-degree run is
+		// drawn one diagonal cell at a time, and every one of those cells must
+		// carry the slash — marking only the segment's endpoints (or nothing,
+		// for a segment longer than one cell) leaves the cells in between
+		// without a glyph and draws them as stray dots.
+		sdx, sdy := sign(dx), sign(dy)
+		rn, isDiag := diagonalGlyph(sdx, sdy)
+		if isDiag {
 			diag[a] = rn
-			diag[b] = rn
 		}
 		x, y := a.X, a.Y
 		for x != b.X || y != b.Y {
-			x += sign(dx)
-			y += sign(dy)
-			cells = append(cells, connector.Pt{X: x, Y: y})
+			x += sdx
+			y += sdy
+			p := connector.Pt{X: x, Y: y}
+			cells = append(cells, p)
+			if isDiag {
+				diag[p] = rn
+			}
 		}
 	}
 	return cells, diag
@@ -502,36 +722,23 @@ func dirOf(d connector.Pt) (connector.Dir, bool) {
 
 // RouteArrowHead returns the cell the arrowhead at one end of a route is drawn
 // on, matching what drawRoute paints: the line cell adjacent to the shape's
-// border when the route ends on the border, the route's own end cell
-// otherwise. shape may be nil, in which case the end cell is returned. It
-// reports false when the route is too short or its end has no direction.
+// border when the route ends on the border, one further out when the border is
+// a slant the head must stand clear of, and the route's own end cell otherwise.
+// shape may be nil, in which case the end cell is returned. It reports false
+// when the route is too short or its end has no direction.
 func (r *Renderer) RouteArrowHead(path []connector.Pt, atStart bool, shape *model.Shape) (connector.Pt, bool) {
 	if len(path) < 2 {
 		return connector.Pt{}, false
 	}
-	var i int
-	var d connector.Pt
-	if atStart {
-		i = 0
-		d = connector.Pt{X: path[0].X - path[1].X, Y: path[0].Y - path[1].Y}
-	} else {
-		i = len(path) - 1
-		d = connector.Pt{X: path[i].X - path[i-1].X, Y: path[i].Y - path[i-1].Y}
+	var outline map[connector.Pt]rune
+	if shape != nil {
+		outline = r.shapeOutlineGlyphs(shape)
 	}
+	p, _, _, d, _ := arrowHeadAt(path, atStart, outline)
 	if _, ok := dirOf(d); !ok {
 		return connector.Pt{}, false
 	}
-	if shape != nil {
-		if _, onBorder := r.shapeOutlineGlyphs(shape)[path[i]]; onBorder {
-			if atStart {
-				return path[1], true
-			}
-			if i >= 2 {
-				return path[i-1], true
-			}
-		}
-	}
-	return path[i], true
+	return p, true
 }
 
 // ArrowHeadRune returns the arrowhead glyph for one end of a route: the head at

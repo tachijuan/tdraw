@@ -138,6 +138,7 @@ func (h *HelpOverlay) Render() string {
 	}) + helpColumn("View", []entry{
 		{"arrows/pg", "scroll"},
 		{"home", "reset view"},
+		{"ctrl+l", "redraw screen"},
 		{"m", "ascii mode"},
 	})
 

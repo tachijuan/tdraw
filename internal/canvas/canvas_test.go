@@ -878,3 +878,75 @@ func TestEnsureSizeThenScrollToCell(t *testing.T) {
 		t.Errorf("line %d = %q, want %q", sy, got, "     #")
 	}
 }
+
+// TestEnsureSizeShiftsConnectorWaypoints checks that pulling content out of
+// negative coordinates moves a connector's waypoints along with the shapes.
+// They live in the same world coordinate space, and a verbatim (mermaid) route
+// is drawn through them as-is, so shifting only the shapes leaves the line
+// hanging in the old coordinates — off the top-left of the canvas.
+func TestEnsureSizeShiftsConnectorWaypoints(t *testing.T) {
+	doc := model.NewDocument()
+	doc.Width, doc.Height = 50, 30
+	c := NewCanvas(doc, 50, 30)
+
+	a := model.NewShape(model.ShapeRect, -4, -6, 6, 4)
+	b := model.NewShape(model.ShapeRect, 20, 20, 6, 4)
+	doc.AddShape(a)
+	doc.AddShape(b)
+
+	conn := model.NewConnector(a.ID, 2, b.ID, 0)
+	conn.Verbatim = true
+	conn.Waypoints = []model.Point{{X: -6, Y: 10}, {X: 10, Y: 10}}
+	doc.AddConnector(conn)
+
+	c.EnsureSize()
+
+	// Everything that was negative is now at or past zero, by one shift.
+	shift := 0
+	for _, p := range doc.Connectors[0].Waypoints {
+		if p.X < 0 || p.Y < 0 {
+			t.Fatalf("waypoints %+v still have a negative coordinate after EnsureSize",
+				doc.Connectors[0].Waypoints)
+		}
+		if shift == 0 {
+			shift = 6 - p.X
+		}
+	}
+	if shift != 6 {
+		t.Errorf("inferred shift = %d, want 6 (the leftmost waypoint was at x=-6)", shift)
+	}
+	if got := doc.Shapes[0].X; got != 2 {
+		t.Errorf("shape X = %d, want 2 (it moved by the same shift)", got)
+	}
+	if got := doc.Shapes[0].Y; got != 0 {
+		t.Errorf("shape Y = %d, want 0 (it moved by the same shift)", got)
+	}
+}
+
+// TestEnsureSizeGrowsForConnectorWaypoints checks that a route reaching outside
+// the boxes it links still stretches the canvas, so the whole line can be
+// scrolled to.
+func TestEnsureSizeGrowsForConnectorWaypoints(t *testing.T) {
+	doc := model.NewDocument()
+	doc.Width, doc.Height = 50, 30
+	c := NewCanvas(doc, 50, 30)
+	c.SetViewportSize(20, 10)
+
+	a := model.NewShape(model.ShapeRect, 5, 5, 6, 4)
+	b := model.NewShape(model.ShapeRect, 5, 20, 6, 4)
+	doc.AddShape(a)
+	doc.AddShape(b)
+
+	conn := model.NewConnector(a.ID, 1, b.ID, 3)
+	conn.Waypoints = []model.Point{{X: 140, Y: 12}}
+	doc.AddConnector(conn)
+
+	c.EnsureSize()
+
+	if c.Width < 150 {
+		t.Errorf("Width = %d, want at least 150 to reach the waypoint at x=140", c.Width)
+	}
+	if doc.Width != c.Width {
+		t.Errorf("document width %d out of sync with canvas %d", doc.Width, c.Width)
+	}
+}

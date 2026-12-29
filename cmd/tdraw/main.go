@@ -390,6 +390,16 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.err = "Drawing mode: extended glyphs"
 		}
 		return m, nil
+	case "ctrl+l":
+		// Force a full repaint. bubbletea diffs each frame against the last
+		// one, so a terminal that has been garbled by an external resize, a
+		// stray escape sequence or a crashed shell redraw keeps showing stale
+		// cells: nothing the model does will overwrite them. ClearScreen wipes
+		// the screen and resets the renderer's frame cache, so the next frame
+		// is written from a clean slate. Outside text editing this key is
+		// otherwise free; inside it, it cycles the alignment.
+		m.err = "Screen redrawn"
+		return m, func() tea.Msg { return tea.ClearScreen() }
 	case "home":
 		m.cv.SetViewport(0, 0)
 		return m, nil
@@ -1503,6 +1513,14 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 	if conn == nil {
 		return
 	}
+	// Everything below paints into a screen-space buffer, so the connector has
+	// to be read from the viewport-shifted copy too: its waypoints are absolute
+	// world coordinates and the shapes it links have already been translated.
+	// Mixing the unshifted connector with the shifted document shears the
+	// highlight away from the line it is highlighting.
+	if sc := shifted.GetConnector(conn.ID); sc != nil {
+		conn = sc
+	}
 	// Redraw the routed path in the selection colour over the normal render,
 	// composited against the endpoint shapes' borders so the highlight keeps
 	// the clean tees and on-line arrowheads of the normal render.
@@ -1611,11 +1629,23 @@ func caretBlockRune() rune {
 
 // viewportShifted returns a copy of the document translated so that the
 // viewport origin lands on (0,0).
+//
+// Connector waypoints move with the shapes. They are absolute world
+// coordinates, and a verbatim (mermaid-imported) route is drawn through them
+// as-is, so leaving them at their old position detaches the line from the box
+// it links the moment the viewport scrolls. The further the viewport has
+// moved, the more the routes shear away from the drawing.
 func viewportShifted(doc *model.Document, vx, vy int) *model.Document {
 	d := doc.Clone()
 	for i := range d.Shapes {
 		d.Shapes[i].X -= vx
 		d.Shapes[i].Y -= vy
+	}
+	for i := range d.Connectors {
+		for j := range d.Connectors[i].Waypoints {
+			d.Connectors[i].Waypoints[j].X -= vx
+			d.Connectors[i].Waypoints[j].Y -= vy
+		}
 	}
 	return d
 }
@@ -1754,7 +1784,7 @@ func (m *appModel) statusBar(cw int) string {
 
 // version is the current release. It is shown by --version and by the help
 // overlay (which reads it from the app model).
-const version = "0.3.0"
+const version = "0.3.1"
 
 // usageText is the usage message printed for --help and for a bad command line.
 const usageText = `tdraw ` + version + ` - ASCII drawing TUI

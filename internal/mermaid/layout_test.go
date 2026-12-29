@@ -411,8 +411,11 @@ func TestLayoutBidirectionalEdgesStaySideBySide(t *testing.T) {
 }
 
 // TestLayoutLongEdgesRunDownOneColumn checks that a multi-rank edge drops
-// straight down a single lane: the dummies the layout gave it all sit in the
-// same column, so the router is never asked to zigzag between them.
+// straight down a single lane and that the lane connects its two shapes: the
+// route is a stub out of the source, a run across to the lane, the run down
+// the lane — every waypoint of it in the one column the dummies mark — and a
+// run across into the target, whose first and last waypoints sit in the
+// columns of the connection points the edge leaves and arrives at.
 func TestLayoutLongEdgesRunDownOneColumn(t *testing.T) {
 	doc := mustParse(t, `flowchart TD
   A --> B
@@ -435,12 +438,42 @@ func TestLayoutLongEdgesRunDownOneColumn(t *testing.T) {
 	if long == nil {
 		t.Fatal("the A->F edge is missing")
 	}
-	if len(long.Waypoints) < 2 {
-		t.Fatalf("an edge spanning five ranks got %d waypoints, want a lane", len(long.Waypoints))
+	if len(long.Waypoints) < 4 {
+		t.Fatalf("an edge spanning five ranks got %d waypoints, want an orthogonal lane route",
+			len(long.Waypoints))
 	}
-	for _, wp := range long.Waypoints[1:] {
-		if wp.X != long.Waypoints[0].X {
-			t.Errorf("the A->F lane zigzags: waypoint at x=%d after x=%d", wp.X, long.Waypoints[0].X)
+	// The lane itself: every waypoint between the two elbows sits in one column.
+	laneX := long.Waypoints[1].X
+	for _, wp := range long.Waypoints[1 : len(long.Waypoints)-1] {
+		if wp.X != laneX {
+			t.Errorf("the A->F lane zigzags: waypoint at x=%d after x=%d", wp.X, laneX)
+		}
+	}
+	// The elbows: the first turns towards the source's connection point and
+	// the last towards the target's, so the lane touches both shapes.
+	fx, _ := a.ConnectionPointWorldPos(long.FromPoint)
+	tx, _ := f.ConnectionPointWorldPos(long.ToPoint)
+	if long.Waypoints[0].X != fx {
+		t.Errorf("the A->F lane's first waypoint is at x=%d, not the source port's column %d",
+			long.Waypoints[0].X, fx)
+	}
+	if last := long.Waypoints[len(long.Waypoints)-1]; last.X != tx {
+		t.Errorf("the A->F lane's last waypoint is at x=%d, not the target port's column %d",
+			last.X, tx)
+	}
+	// Every leg of the route is orthogonal: consecutive points share a row or
+	// a column, so the renderer never has to draw a diagonal jump.
+	fx2, fy := a.ConnectionPointWorldPos(long.FromPoint)
+	pts := make([][2]int, 0, len(long.Waypoints)+2)
+	pts = append(pts, [2]int{fx2, fy})
+	for _, wp := range long.Waypoints {
+		pts = append(pts, [2]int{wp.X, wp.Y})
+	}
+	tx2, ty := f.ConnectionPointWorldPos(long.ToPoint)
+	pts = append(pts, [2]int{tx2, ty})
+	for i := 1; i < len(pts); i++ {
+		if pts[i][0] != pts[i-1][0] && pts[i][1] != pts[i-1][1] {
+			t.Errorf("the A->F route jumps diagonally from %v to %v", pts[i-1], pts[i])
 		}
 	}
 }
@@ -478,4 +511,89 @@ func runewidthWidth(s string) int {
 		w++
 	}
 	return w
+}
+
+// TestLayoutLongEdgeRoutesAreOrthogonal checks that in every layout direction
+// a multi-rank edge's route is fully orthogonal — every leg shares a row or a
+// column — and turns towards the connection points it leaves and arrives at,
+// so the lane touches both shapes instead of fragmenting at each end.
+func TestLayoutLongEdgeRoutesAreOrthogonal(t *testing.T) {
+	const src = `flowchart %s
+  A --> B
+  B --> C
+  C --> D
+  D --> E
+  A --> E
+  A --> F
+  F --> E
+`
+	for _, dir := range []Direction{DirTopDown, DirBottomUp, DirLeftRight, DirRightLeft} {
+		doc := mustParse(t, strings.Replace(src, "%s", dir.String(), 1))
+		a, e := shapeWithLabel(t, doc, "A"), shapeWithLabel(t, doc, "E")
+		var long *model.Connector
+		for i := range doc.Connectors {
+			if c := &doc.Connectors[i]; c.FromShape == a.ID && c.ToShape == e.ID {
+				long = c
+			}
+		}
+		if long == nil {
+			t.Fatalf("%v: the A->E edge is missing", dir)
+		}
+		if len(long.Waypoints) < 4 {
+			t.Fatalf("%v: an edge spanning four ranks got %d waypoints, want an orthogonal lane route",
+				dir, len(long.Waypoints))
+		}
+		fx, fy := a.ConnectionPointWorldPos(long.FromPoint)
+		tx, ty := e.ConnectionPointWorldPos(long.ToPoint)
+		vertical := dir == DirTopDown || dir == DirBottomUp
+
+		// The route: the source port, the waypoints, the target port.
+		type pt struct{ x, y int }
+		pts := []pt{{fx, fy}}
+		for _, wp := range long.Waypoints {
+			pts = append(pts, pt{wp.X, wp.Y})
+		}
+		pts = append(pts, pt{tx, ty})
+		for i := 1; i < len(pts); i++ {
+			if pts[i].x != pts[i-1].x && pts[i].y != pts[i-1].y {
+				t.Errorf("%v: the A->E route jumps diagonally from (%d,%d) to (%d,%d)",
+					dir, pts[i-1].x, pts[i-1].y, pts[i].x, pts[i].y)
+			}
+		}
+		// The elbows turn towards the ports: the first waypoint shares the
+		// source port's cross-axis coordinate and the last the target's.
+		if vertical {
+			if long.Waypoints[0].X != fx {
+				t.Errorf("%v: the first waypoint is at x=%d, not the source port's column %d",
+					dir, long.Waypoints[0].X, fx)
+			}
+			if last := long.Waypoints[len(long.Waypoints)-1]; last.X != tx {
+				t.Errorf("%v: the last waypoint is at x=%d, not the target port's column %d",
+					dir, last.X, tx)
+			}
+		} else {
+			if long.Waypoints[0].Y != fy {
+				t.Errorf("%v: the first waypoint is at y=%d, not the source port's row %d",
+					dir, long.Waypoints[0].Y, fy)
+			}
+			if last := long.Waypoints[len(long.Waypoints)-1]; last.Y != ty {
+				t.Errorf("%v: the last waypoint is at y=%d, not the target port's row %d",
+					dir, last.Y, ty)
+			}
+		}
+		// The lane itself: every waypoint between the elbows shares one column.
+		laneX := long.Waypoints[1].X
+		if !vertical {
+			laneX = long.Waypoints[1].Y
+		}
+		for _, wp := range long.Waypoints[1 : len(long.Waypoints)-1] {
+			c := wp.X
+			if !vertical {
+				c = wp.Y
+			}
+			if c != laneX {
+				t.Errorf("%v: the A->E lane zigzags: waypoint at %d after %d", dir, c, laneX)
+			}
+		}
+	}
 }

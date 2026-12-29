@@ -288,3 +288,79 @@ func TestSaveEmptyDocument(t *testing.T) {
 		t.Errorf("loaded %d shapes, want 0", len(loaded.Shapes))
 	}
 }
+
+// TestExportCanvasCropsToContent pins the export's promise that it is
+// "cropped to its content". drawingBounds starts from a zero-valued
+// contentBox, whose empty flag defaults to false; treating that as "already
+// has content" makes every comparison against the phantom (0,0) corner fail, so
+// a drawing that sits entirely in positive coordinates is exported unpadded
+// from the origin instead of from its own top-left corner.
+func TestExportCanvasCropsToContent(t *testing.T) {
+	doc := model.NewDocument()
+	doc.Width, doc.Height = 200, 150
+	// A drawing well inside the positive quadrant, far from the origin.
+	doc.AddShape(model.NewShape(model.ShapeRect, 40, 30, 6, 4))
+
+	out := RenderCanvasToText(canvas.NewCanvas(doc, 200, 150), doc)
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+
+	if len(lines) != 4 {
+		t.Errorf("export has %d lines, want exactly the 4 rows of the shape:\n%s", len(lines), out)
+	}
+	for i, l := range lines {
+		if n := len([]rune(l)); n != 6 {
+			t.Errorf("export row %d is %d columns wide, want 6 (the crop did not happen):\n%s", i, n, out)
+		}
+	}
+	if strings.TrimSpace(lines[0]) == "" {
+		t.Errorf("export starts with a blank row:\n%s", out)
+	}
+}
+
+// TestExportCanvasShiftsConnectorWaypoints checks that the crop translates the
+// connectors along with the shapes. A mermaid import's routes are drawn through
+// their waypoints verbatim and a user-rerouted line is forced through them, so
+// shifting only the shapes shears every such route away from the boxes it
+// links — by exactly however far the crop moves the drawing.
+func TestExportCanvasShiftsConnectorWaypoints(t *testing.T) {
+	doc := model.NewDocument()
+	doc.Width, doc.Height = 200, 150
+	a := model.NewShape(model.ShapeRect, 40, 30, 6, 4)
+	b := model.NewShape(model.ShapeRect, 40, 60, 6, 4)
+	doc.AddShape(a)
+	doc.AddShape(b)
+
+	conn := model.NewConnector(a.ID, 2, b.ID, 0)
+	// A verbatim route with a wide detour to the right: its waypoints are the
+	// route, so they are the part that must travel with the crop.
+	conn.Verbatim = true
+	conn.Waypoints = []model.Point{{X: 70, Y: 34}, {X: 70, Y: 62}}
+	doc.AddConnector(conn)
+
+	cv := canvas.NewCanvas(doc, 200, 150)
+	out := RenderCanvasToText(cv, doc)
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+
+	// Cropped to the drawing's bounds, the detour must still be inside the
+	// export: the export has to be at least as wide as the widest thing drawn.
+	widest := 0
+	for _, l := range lines {
+		if n := len([]rune(l)); n > widest {
+			widest = n
+		}
+	}
+	if widest < 31 {
+		t.Errorf("export is %d columns wide; the waypoint detour at column 30 was cut off:\n%s", widest, out)
+	}
+	// The route has to reach both boxes, i.e. it has to touch their columns.
+	if !strings.Contains(out, "│") {
+		t.Errorf("the connector's vertical run is missing from the export:\n%s", out)
+	}
+	// And the document itself must not have been moved.
+	if doc.Shapes[0].X != 40 || doc.Shapes[0].Y != 30 {
+		t.Errorf("the crop moved the document's shapes to (%d,%d)", doc.Shapes[0].X, doc.Shapes[0].Y)
+	}
+	if wp := doc.Connectors[0].Waypoints; wp[0].X != 70 || wp[0].Y != 34 {
+		t.Errorf("the crop moved the waypoints to %+v", wp)
+	}
+}

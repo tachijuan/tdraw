@@ -104,10 +104,22 @@ func RenderCanvasToText(cv *canvas.Canvas, doc *model.Document) string {
 		// Shapes and connectors are drawn from a translated copy so the
 		// buffer's (0,0) is the top-left corner of the drawing. Cloning keeps
 		// the caller's document at its own coordinates.
+		//
+		// The connector waypoints translate too: they are absolute world
+		// coordinates, a verbatim (mermaid-imported) route is drawn through
+		// them unchanged, and a user-rerouted one is forced through them. Shift
+		// only the shapes and every such route shears away from the boxes it
+		// links, by however far the crop moves the drawing.
 		shifted := doc.Clone()
 		for i := range shifted.Shapes {
 			shifted.Shapes[i].X -= b.minX
 			shifted.Shapes[i].Y -= b.minY
+		}
+		for i := range shifted.Connectors {
+			for j := range shifted.Connectors[i].Waypoints {
+				shifted.Connectors[i].Waypoints[j].X -= b.minX
+				shifted.Connectors[i].Waypoints[j].Y -= b.minY
+			}
 		}
 		r.RenderDocument(buf, shifted, nil)
 		// Connectors reference shapes by ID and are re-routed from the
@@ -149,7 +161,11 @@ func (b *contentBox) expand(x0, y0, x1, y1 int) {
 // the bounds of all visible shapes, the freehand layer, and the routes of all
 // connectors. An empty box means there is nothing to render.
 func drawingBounds(cv *canvas.Canvas, doc *model.Document) contentBox {
-	var b contentBox
+	// Start marked empty. `var b contentBox` would leave empty false with every
+	// bound at zero, so the first expand would compare against a phantom (0,0)
+	// corner and the box would keep minX/minY at 0: an export of a drawing that
+	// sits entirely in positive coordinates would then not be cropped at all.
+	b := contentBox{empty: true}
 
 	if doc != nil {
 		for i := range doc.Shapes {
