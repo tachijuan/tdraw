@@ -240,11 +240,37 @@ func TestRenderTrimsTheGridOnly(t *testing.T) {
 	}
 }
 
+// fontMeasuresWordGap reports whether the "A B" rendering is something the
+// space-gap tests below can measure: the space cell must be blank (a handful
+// of real installed fonts — ticksslant, contrast, ... — draw their space as a
+// diagonal or a rule, which legitimately narrows the gap), and at least one
+// of the two letters must carry art (mshebrew210 and friends have no Latin
+// glyphs at all, so their banner is blank and there is no ink to measure
+// between). Such fonts are skipped, not treated as broken.
+func fontMeasuresWordGap(f *Font) bool {
+	for _, row := range f.Letters[' '] {
+		if strings.TrimRight(row, " ") != "" {
+			return false
+		}
+	}
+	for _, ch := range []rune{'A', 'B'} {
+		for _, row := range f.Letters[ch] {
+			if strings.TrimRight(row, " ") != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // TestRenderSpaceOccupiesAWholeCell checks that a space reads as a word gap
 // rather than a sliver: the blank run it leaves between two words is at least a
 // whole character cell wide.
 func TestRenderSpaceOccupiesAWholeCell(t *testing.T) {
 	for _, font := range AvailableFonts() {
+		if !fontMeasuresWordGap(font) {
+			continue // see fontMeasuresWordGap
+		}
 		cell := font.CellWidth()
 		rows := strings.Split(Render("A B", font), "\n")
 		widest := 0
@@ -265,6 +291,9 @@ func TestRenderSpaceOccupiesAWholeCell(t *testing.T) {
 // than the second word of "AB", on every row.
 func TestRenderSpaceColumnsAreStable(t *testing.T) {
 	for _, font := range AvailableFonts() {
+		if !fontMeasuresWordGap(font) {
+			continue // see fontMeasuresWordGap
+		}
 		step := font.CellWidth() + 1 // one cell plus the spacing between cells
 		withSpace := strings.Split(Render("A B", font), "\n")
 		without := strings.Split(Render("AB", font), "\n")

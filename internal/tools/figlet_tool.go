@@ -13,7 +13,10 @@ type FigletTool struct {
 	fontIndex int
 }
 
-// NewFigletTool creates a new FIGlet tool with the Standard font.
+// NewFigletTool creates a new FIGlet tool with the Standard font. The font
+// list it caches is every font in figlet.AvailableFonts — the built-ins plus
+// any figlet fonts installed on the system (see internal/figlet's external
+// font scan), so Tab can reach all of them.
 func NewFigletTool() *FigletTool {
 	fonts := figlet.AvailableFonts()
 	names := make([]string, len(fonts))
@@ -125,7 +128,10 @@ func (t *FigletTool) SetFont(name string) {
 	}
 }
 
-// CycleFont advances to the next font.
+// CycleFont advances to the next font, wrapping around at the end. The list
+// wraps rather than caps: with hundreds of installed fonts a cap would hide
+// the tail behind the first page, and the wrap keeps every font reachable
+// with enough Tab presses.
 func (t *FigletTool) CycleFont() {
 	t.fontIndex = (t.fontIndex + 1) % len(t.fontNames)
 	t.font = figlet.GetFont(t.fontNames[t.fontIndex])

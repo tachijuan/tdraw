@@ -34,6 +34,30 @@ A terminal-based ASCII drawing application inspired by [Monodraw](https://monodr
   re-attach, drag the line to re-route through a corner (waypoints marked
   `+`, persisted in saved files)
 
+### Connection points
+Connectors attach to per-shape connection points, drawn as grabbable dots
+while the connector tool is active. There are four ways to create them:
+
+- **Defaults** — every shape starts with four points, one at the middle of
+  each side (`EnsureDefaultConnections`)
+- **Object inspector** — with a shape selected, press `s` and adjust the
+  per-side point counts (←/→ on a side row): points are spread evenly along
+  that side, and connectors on removed points are dropped
+- **Mermaid import** — imported diagrams spread extra points per side where
+  the source diagram needs them
+- **Ad-hoc (anywhere you want)** — with the connector tool (`c`),
+  **Shift+click** (Alt+click works too) on or near a shape places a new
+  point snapped onto its outline — the nearest edge, following slanted edges
+  like a hexagon's or trapezoid's — and starts a connector from it
+  immediately, so one gesture adds the point and draws the line. A plain
+  click on the point grabs it like any other
+
+Removing a point: in select mode, **Shift+click (or Alt+click) directly on a
+point marker** removes it, along with the connectors attached to it. The four
+default side-centre points can be removed this way too; they come back by
+resetting the side's count in the object inspector. Ad-hoc points are part of
+the shape and persist in `.tdraw` saves.
+
 ### Text Editing
 - Double-click any shape to type text inside it, with a visible block cursor
 - Text is centered dynamically while you type (left/center/right via `Ctrl+L`)
@@ -100,6 +124,8 @@ go test ./...
 - **Drag** — move shape(s); **drag corner handle** — resize
 - **Double-click** — edit text (or figlet source)
 - **Shift+click** — toggle a shape in/out of the selection (Alt+click works too; drag on empty canvas rubber-bands)
+- **Shift+click on a connection-point dot** — remove the point and its
+  connectors (see Connection points above)
 - **Click a line** — select connector; **drag endpoint/line** — re-attach / re-route
 - **`[` / `]`** — send to back / bring to front
 - **`b` / `h`** — cycle border style / toggle shadow on the selection

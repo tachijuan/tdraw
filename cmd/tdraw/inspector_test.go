@@ -1,9 +1,13 @@
 package main
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/juan/tdraw/internal/figlet"
 	"github.com/juan/tdraw/internal/model"
 )
 
@@ -285,6 +289,108 @@ func TestInspectorFigletFontSwitchRegeneratesBanner(t *testing.T) {
 	}
 	if findRow(modalRows(m.View()), "◀ current") < 0 {
 		t.Fatalf("no font row is marked current:\n%s", m.View())
+	}
+}
+
+// pagedFixtureFLF writes a directory of synthetic 2-line-tall figlet fonts
+// and points FIGLET_FONTDIR at it, so the font-list paging test has a known
+// number of fonts regardless of what the machine has installed. The external
+// font cache is reset before and after.
+func pagedFixtureFonts(t *testing.T, count int) {
+	t.Helper()
+	dir := t.TempDir()
+	var codes []int
+	for c := 32; c <= 126; c++ {
+		codes = append(codes, c)
+	}
+	codes = append(codes, 196, 214, 220, 228, 246, 252, 223)
+	var body strings.Builder
+	for _, code := range codes {
+		fmt.Fprintf(&body, "%c1@\n%c2@@\n", code, code)
+	}
+	for i := 0; i < count; i++ {
+		content := fmt.Sprintf("flf2a$ 2 2 12 -1 1\n# paged fixture\n%s", body.String())
+		name := filepath.Join(dir, fmt.Sprintf("pagefont%02d.flf", i))
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("FIGLET_FONTDIR", dir)
+	figlet.ResetExternalFonts()
+	t.Cleanup(figlet.ResetExternalFonts)
+}
+
+// TestInspectorFontListPages verifies that the inspector windows the font
+// list when there are more fonts than fit: one page is drawn with a header
+// counting the whole list, PageDown/PageUp move the cursor a page at a time
+// and the window follows the cursor.
+func TestInspectorFontListPages(t *testing.T) {
+	const extra = 25 // 5 built-ins + 25 fixtures = 30 fonts, more than one page
+	pagedFixtureFonts(t, extra)
+
+	m := newApp(t)
+	// A tall window so the page is the capped 20 fonts and the math below is
+	// the same on any machine's default terminal height.
+	m.winH = 60
+	w, h := m.canvasSize()
+	m.cv.SetViewportSize(w, h)
+	page := inspectorFontPage(h)
+
+	banner := m.figlet.GenerateAt("AB", 5, 5, m.doc)
+	m.sel.SetSelected(banner.ID)
+	m = openInspector(t, m)
+
+	total := 5 + extra
+	fontNames := append([]string{"Standard", "Small", "Big", "Shadow", "Banner3"},
+		fmt.Sprintf("pagefont%02d", extra-1))
+	for i := 0; i < extra-1; i++ {
+		fontNames = append(fontNames, fmt.Sprintf("pagefont%02d", i))
+	}
+	countFontRows := func(view string) int {
+		n := 0
+		for _, l := range modalRows(view) {
+			for _, name := range fontNames {
+				if strings.Contains(l, name) {
+					n++
+					break
+				}
+			}
+		}
+		return n
+	}
+
+	view := m.View()
+	header := fmt.Sprintf("figlet fonts 1–%d of %d", page, total)
+	if findRow(modalRows(view), header) < 0 {
+		t.Fatalf("font list is not windowed with a %q header:\n%s", header, view)
+	}
+	// Exactly one page of font rows is drawn, not all 30.
+	if n := countFontRows(view); n != page {
+		t.Fatalf("%d font rows drawn, want one page of %d:\n%s", n, page, view)
+	}
+	if findRow(modalRows(view), fmt.Sprintf("↓ %d more fonts", total-page)) < 0 {
+		t.Fatalf("no hint counting the fonts below the page:\n%s", view)
+	}
+
+	// Two PageDowns move the cursor two pages down; with 30 fonts the second
+	// press lands on the last row, and the window re-anchors on the final
+	// page of fonts.
+	m = sendKey(t, m, "pgdown")
+	m = sendKey(t, m, "pgdown")
+	view = m.View()
+	want := fmt.Sprintf("figlet fonts %d–%d of %d", total-page+1, total, total)
+	if findRow(modalRows(view), want) < 0 {
+		t.Fatalf("pgdown did not re-anchor the font list on %q:\n%s", want, view)
+	}
+	if findRow(modalRows(view), fmt.Sprintf("↑ %d more fonts", total-page)) < 0 {
+		t.Fatalf("no hint counting the fonts scrolled above the page:\n%s", view)
+	}
+
+	// PageUp walks the cursor back onto the first page.
+	m = sendKey(t, m, "pgup")
+	view = m.View()
+	if findRow(modalRows(view), header) < 0 {
+		t.Fatalf("pgup did not return to the first page:\n%s", view)
 	}
 }
 

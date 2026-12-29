@@ -364,3 +364,44 @@ func TestExportCanvasShiftsConnectorWaypoints(t *testing.T) {
 		t.Errorf("the crop moved the waypoints to %+v", wp)
 	}
 }
+
+// TestSaveLoadPreservesAdHocConnectionPoint verifies that a connection point
+// placed ad-hoc on a shape (connector tool, shift+click) survives a save and
+// load exactly: the side and offsets are part of the shape's serialized
+// connection list.
+func TestSaveLoadPreservesAdHocConnectionPoint(t *testing.T) {
+	doc := model.NewDocument()
+	shape := model.NewShape(model.ShapeRect, 5, 5, 10, 5)
+	doc.AddShape(shape)
+	// AddShape stores a copy, so the ad-hoc point has to be appended through
+	// the document: the four defaults plus one point on the top edge.
+	stored := doc.GetShape(shape.ID)
+	stored.Connections = append(stored.Connections, model.ConnectionPoint{
+		Side: model.SideTop, OffsetX: 3, OffsetY: 0,
+	})
+
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "adhoc.tdraw")
+	if err := Save(path, doc); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if len(loaded.Shapes) != 1 {
+		t.Fatalf("loaded %d shapes, want 1", len(loaded.Shapes))
+	}
+	got := loaded.Shapes[0].Connections
+	if len(got) != 5 {
+		t.Fatalf("loaded %d connection points, want 5", len(got))
+	}
+	last := got[len(got)-1]
+	if last.Side != model.SideTop || last.OffsetX != 3 || last.OffsetY != 0 {
+		t.Errorf("ad-hoc point = %+v, want top at offset (3,0)", last)
+	}
+	if x, y := loaded.Shapes[0].ConnectionPointWorldPos(len(got) - 1); x != 8 || y != 5 {
+		t.Errorf("ad-hoc point world position = (%d,%d), want (8,5)", x, y)
+	}
+}

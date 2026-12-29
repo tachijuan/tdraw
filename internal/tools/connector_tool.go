@@ -15,6 +15,11 @@ const ConnectorSnapRadius = 2
 // releasing it on another connection point finishes it. A press inside a shape
 // body that is not near a point snaps to that shape's closest point, so a click
 // anywhere on a box is enough to start a line.
+//
+// A shift+click (Alt+click works too) on or near a shape places an ad-hoc
+// connection point exactly where the outline is nearest the click and starts a
+// connector from it immediately, so one gesture adds the point and draws the
+// line. In select mode a shift+click on an existing point marker removes it.
 type ConnectorTool struct {
 	drawing bool
 
@@ -93,6 +98,23 @@ func (t *ConnectorTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 			return nil
 		}
 		t.reset()
+		// A modified press places an ad-hoc connection point on the shape's
+		// outline nearest the click and starts the connector from it right
+		// away, so one gesture adds the point and draws the line. Releasing
+		// on another point finishes the connector as usual; a plain click on
+		// the new point is rejected by finish as a same-point connector.
+		if evt.Shift || evt.Alt {
+			id, idx, ok := t.addPointAt(doc, evt.X, evt.Y)
+			if !ok {
+				t.lastError = "shift+click on a shape to add a connection point"
+				return nil
+			}
+			t.drawing = true
+			t.fromShapeID = id
+			t.fromPoint = idx
+			t.curX, t.curY = evt.X, evt.Y
+			return nil
+		}
 		id, idx, ok := t.targetPoint(doc, evt.X, evt.Y)
 		if !ok {
 			t.lastError = "click a connection point (the dot on a shape edge)"
@@ -241,6 +263,49 @@ func (t *ConnectorTool) finish(doc *model.Document) {
 	t.created = c
 	t.fromShapeID = ""
 	t.lastError = ""
+}
+
+// addPointAt places an ad-hoc connection point on the outline of the topmost
+// shape within reach of (x, y) and returns its shape and index. The position
+// snaps onto the shape's drawn border (see Shape.SnapConnectionPoint), so a
+// click a cell or two off an edge still lands the point on the outline. When
+// the snapped position coincides with an existing point, that point is
+// returned instead and nothing is appended, so repeated shift+clicks on the
+// same spot do not stack duplicates. It reports false when no shape is within
+// ConnectorSnapRadius of the click.
+func (t *ConnectorTool) addPointAt(doc *model.Document, x, y int) (string, int, bool) {
+	if doc == nil {
+		return "", 0, false
+	}
+	var target *model.Shape
+	bestZ := 0
+	for i := range doc.Shapes {
+		s := &doc.Shapes[i]
+		if s.Hidden {
+			continue
+		}
+		if _, ok := s.SnapConnectionPoint(x, y, ConnectorSnapRadius); !ok {
+			continue
+		}
+		if target == nil || s.ZIndex >= bestZ {
+			target, bestZ = s, s.ZIndex
+		}
+	}
+	if target == nil {
+		return "", 0, false
+	}
+	cp, _ := target.SnapConnectionPoint(x, y, ConnectorSnapRadius)
+	// Reuse an existing point at the snapped position instead of appending a
+	// duplicate: the click then simply grabs the point already there.
+	sx, sy := target.X+cp.OffsetX, target.Y+cp.OffsetY
+	for j := range target.Connections {
+		if px, py := target.ConnectionPointWorldPos(j); px == sx && py == sy {
+			return target.ID, j, true
+		}
+	}
+	target.Connections = append(target.Connections, cp)
+	doc.Dirty = true
+	return target.ID, len(target.Connections) - 1, true
 }
 
 // targetPoint returns the connection point to grab at (x, y): the nearest one

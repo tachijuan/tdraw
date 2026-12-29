@@ -252,9 +252,28 @@ var (
 	}
 )
 
-// AvailableFonts returns all available fonts.
+// AvailableFonts returns all available fonts: the built-in fonts first, then
+// the fonts discovered in the system's figlet directories (see external.go).
+// The scan happens on the first call and is cached from then on. On a name
+// collision the built-in wins — an installed "Standard.flf" does not replace
+// the built-in Standard — and external fonts are otherwise ordinary entries
+// that GetFont finds case-insensitively just like the built-ins.
 func AvailableFonts() []*Font {
-	return []*Font{Standard, Small, Big, Shadow, Banner3}
+	builtins := []*Font{Standard, Small, Big, Shadow, Banner3}
+	externalOnce.Do(func() { externalFonts = loadExternalFonts() })
+
+	taken := make(map[string]bool, len(builtins))
+	for _, f := range builtins {
+		taken[strings.ToLower(f.Name)] = true
+	}
+	out := make([]*Font, 0, len(builtins)+len(externalFonts))
+	out = append(out, builtins...)
+	for _, f := range externalFonts {
+		if !taken[strings.ToLower(f.Name)] {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // GetFont returns a font by name (case-insensitive).

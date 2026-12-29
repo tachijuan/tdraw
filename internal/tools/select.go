@@ -140,9 +140,15 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		t.resizing = false
 		t.connDrag = connDragNone
 
-		// Modified click (Shift, or Alt): toggle the shape in or out of the
-		// selection instead of replacing it.
+		// Modified click (Shift, or Alt): a click exactly on a connection
+		// point marker removes that point — and the connectors attached to
+		// it — instead of toggling anything; anywhere else it toggles the
+		// shape in or out of the selection.
 		if isShiftClick(evt) {
+			if id, idx, ok := pointMarkerAt(doc, evt.X, evt.Y); ok {
+				doc.RemoveConnectionPoint(id, idx)
+				return nil
+			}
 			s := HitTest(doc, evt.X, evt.Y)
 			if s != nil {
 				t.toggleSelected(s.ID)
@@ -974,6 +980,27 @@ func (t *SelectTool) finishDragSelect(doc *model.Document) {
 // events; Alt is accepted as an alternative modifier.
 func isShiftClick(evt MouseEvent) bool {
 	return evt.Shift || evt.Alt
+}
+
+// pointMarkerAt returns the shape and index of the connection point drawn at
+// exactly (x, y), if any. Only an exact hit removes a point: the marker is a
+// single cell, and a near miss must keep toggling the selection.
+func pointMarkerAt(doc *model.Document, x, y int) (string, int, bool) {
+	if doc == nil {
+		return "", 0, false
+	}
+	for i := range doc.Shapes {
+		s := &doc.Shapes[i]
+		if s.Hidden {
+			continue
+		}
+		for j := range s.Connections {
+			if px, py := s.ConnectionPointWorldPos(j); px == x && py == y {
+				return s.ID, j, true
+			}
+		}
+	}
+	return "", 0, false
 }
 
 // onResizeHandle reports whether (x, y) is on the resize handle of s: the

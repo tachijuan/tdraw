@@ -114,6 +114,14 @@ type appModel struct {
 	// (n/esc). Every other key behaves as with a normal empty document.
 	newFilePrompt string
 
+	// importedFrom is the mermaid source path a startup import loaded, or ""
+	// for every other document. It is NOT the save target — the imported
+	// document stays untitled so ctrl+s prompts for a name instead of writing
+	// the .tdraw JSON over the mermaid source — but the save prompt pre-fills
+	// with its base name (see defaultSaveName) and the status bar shows it
+	// while the document is untitled.
+	importedFrom string
+
 	// promptKind is the active filename prompt: "" (none), "save", "open", or
 	// "export". While it is set every keystroke belongs to the prompt: printable
 	// keys edit promptBuf, the arrow keys move promptCursor through it, Enter
@@ -454,7 +462,9 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "ctrl+s":
 		// A document with a known filename saves straight to it; a new
-		// document prompts for a name first.
+		// document prompts for a name first. A mermaid import stays untitled
+		// so its source is never overwritten: the prompt pre-fills with the
+		// source's base name (see defaultSaveName).
 		if m.doc.Filename != "" {
 			path := m.doc.Filename
 			if err := fileio.Save(path, m.doc); err != nil {
@@ -465,7 +475,7 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.err = fmt.Sprintf("Saved to %s", path)
 			}
 		} else {
-			m.openPrompt("save", "drawing")
+			m.openPrompt("save", m.defaultSaveName())
 			m.err = ""
 		}
 		return m, nil
@@ -476,7 +486,7 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.doc.Filename != "" {
 			m.openPrompt("save", m.doc.Filename)
 		} else {
-			m.openPrompt("save", "drawing")
+			m.openPrompt("save", m.defaultSaveName())
 		}
 		m.err = ""
 		return m, nil
@@ -547,6 +557,18 @@ func (m *appModel) openPrompt(kind, buf string) {
 	m.promptKind = kind
 	m.promptBuf = buf
 	m.promptCursor = len([]rune(buf))
+}
+
+// defaultSaveName is the save prompt's default filename for an untitled
+// document: the base name of a mermaid import's source (confirming the prompt
+// adds the .tdraw extension, so the source file is never overwritten), and
+// "drawing" otherwise.
+func (m *appModel) defaultSaveName() string {
+	if m.importedFrom != "" {
+		base := filepath.Base(m.importedFrom)
+		return strings.TrimSuffix(base, filepath.Ext(base))
+	}
+	return "drawing"
 }
 
 // promptRunes returns the prompt buffer as runes.
@@ -669,6 +691,9 @@ func (m *appModel) confirmOpenPrompt() {
 	// Old undo snapshots hold pointers to the replaced document and canvas;
 	// undoing them would restore state into stale objects, so drop the stacks.
 	m.history.Clear()
+	// The loaded document replaces whatever a mermaid import produced, so the
+	// import's source path no longer applies.
+	m.importedFrom = ""
 	m.confirmQuit = false
 	m.closePrompt()
 	m.err = fmt.Sprintf("Loaded %s", path)
@@ -1826,6 +1851,12 @@ func (m *appModel) statusBar(cw int) string {
 	if n := m.cv.CellCount(); n > 0 {
 		extra += fmt.Sprintf(" | cells:%d", n)
 	}
+	// An untitled mermaid import keeps its source visible as a reference; the
+	// source is not the save target (ctrl+s prompts), so this must not read as
+	// "this file will be saved".
+	if m.importedFrom != "" && m.doc.Filename == "" {
+		extra += fmt.Sprintf(" | imported from %s", m.importedFrom)
+	}
 	switch t := m.tm.Active().(type) {
 	case *tools.PencilTool:
 		char, _, _ := t.Style()
@@ -1847,7 +1878,7 @@ func (m *appModel) statusBar(cw int) string {
 	// only carries contextual hints; without one it stays empty.
 	hint := ""
 	if t, ok := m.tm.Active().(*tools.ConnectorTool); ok {
-		hint = "drag between dots, d style, s router, a arrows, esc cancel, q quit"
+		hint = "drag between dots, sh+click edge adds a point, d style, s router, a arrows, esc cancel"
 		if t.IsDrawing() {
 			hint = "release on a connection point to finish, esc cancels"
 		}
@@ -1894,7 +1925,7 @@ func (m *appModel) statusBar(cw int) string {
 
 // version is the current release. It is shown by --version and by the help
 // overlay (which reads it from the app model).
-const version = "0.3.2"
+const version = "0.3.3"
 
 // usageText is the usage message printed for --help and for a bad command line.
 const usageText = `tdraw ` + version + ` - ASCII drawing TUI
@@ -2019,7 +2050,11 @@ func parseArgs(args []string) (string, cliFlags, error) {
 // startup.
 //
 // Mermaid files (.mmd, .mermaid) are parsed with the mermaid parser rather than
-// loaded as .tdraw JSON; the diagram becomes the initial document content.
+// loaded as .tdraw JSON; the diagram becomes the initial document content. The
+// imported document stays untitled — the source is mermaid text, not .tdraw
+// JSON, so adopting its path would make ctrl+s overwrite it — and the source
+// path is kept on m.importedFrom for the save-prompt pre-fill and the status
+// bar instead.
 func openStartupFile(m *appModel, path string) {
 	// Try .tdraw JSON first (the native format).
 	doc, err := fileio.Load(path)
@@ -2053,14 +2088,17 @@ func openStartupFile(m *appModel, path string) {
 		return
 	}
 
-	// Mermaid parsed successfully: adopt the source path as the document's
-	// filename (so ctrl+s saves it) and load the parsed diagram.
-	imported.Filename = path
+	// Mermaid parsed successfully: load the parsed diagram, leaving the
+	// document untitled so ctrl+s prompts for a save name (pre-filled with
+	// the source's base name, plus the .tdraw extension) rather than writing
+	// JSON over the mermaid source.
+	imported.Filename = ""
 	imported.Dirty = false
+	m.importedFrom = path
 	m.doc = imported
 	m.cv = canvas.NewCanvas(imported, imported.Width, imported.Height)
 	m.history.Clear()
-	m.err = fmt.Sprintf("Imported mermaid from %s (%d shapes, %d connectors)", path, len(imported.Shapes), len(imported.Connectors))
+	m.err = fmt.Sprintf("Imported mermaid from %s (%d shapes, %d connectors); ctrl+s saves a new file, source untouched", path, len(imported.Shapes), len(imported.Connectors))
 }
 
 // runExport renders the file at path to plain text without starting the TUI.

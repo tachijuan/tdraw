@@ -405,6 +405,68 @@ func (s *Shape) DefaultConnectionPoints() []ConnectionPoint {
 	}
 }
 
+// SnapConnectionPoint returns the connection point on the shape's drawn
+// outline nearest to the world position (px, py), as offsets relative to the
+// shape's top-left corner. The side is whichever edge of the bounding box is
+// closest, and the offsets project the position onto that edge: the along-edge
+// coordinate is kept (clamped into the edge's span) and the across-edge one is
+// moved onto the outline, using RowLeftInset so a point on a slanted side sits
+// on the border rather than inside the bounding box. It reports false when the
+// position is farther than tolerance cells (Manhattan distance) from the
+// bounding box, so callers can decide how close a click must be to count.
+func (s *Shape) SnapConnectionPoint(px, py, tolerance int) (ConnectionPoint, bool) {
+	_, _, w, h := s.Bounds()
+	rx, ry := px-s.X, py-s.Y
+
+	// Distance from the click to the bounding box: zero when inside it.
+	dx, dy := 0, 0
+	if rx < 0 {
+		dx = -rx
+	} else if rx > w-1 {
+		dx = rx - (w - 1)
+	}
+	if ry < 0 {
+		dy = -ry
+	} else if ry > h-1 {
+		dy = ry - (h - 1)
+	}
+	if dx+dy > tolerance {
+		return ConnectionPoint{}, false
+	}
+
+	// The click clamped into the shape's rows and columns. The projection
+	// keeps that coordinate along each edge and moves the other onto it; the
+	// top and bottom spans shrink by the edge rows' insets so a point on a
+	// hexagon's narrow top edge cannot land past the slanted corner.
+	col := min(max(rx, 0), w-1)
+	row := min(max(ry, 0), h-1)
+
+	topInset := s.RowLeftInset(0)
+	bottomInset := s.RowLeftInset(h - 1)
+	candidates := []ConnectionPoint{
+		{Side: SideTop, OffsetX: min(max(col, topInset), w-1-topInset), OffsetY: 0},
+		{Side: SideRight, OffsetX: w - s.RowLeftInset(row), OffsetY: row},
+		{Side: SideBottom, OffsetX: min(max(col, bottomInset), w-1-bottomInset), OffsetY: h},
+		{Side: SideLeft, OffsetX: s.RowLeftInset(row), OffsetY: row},
+	}
+	best, bestDist := 0, -1
+	for i, cp := range candidates {
+		d := abs(cp.OffsetX-rx) + abs(cp.OffsetY-ry)
+		if bestDist < 0 || d < bestDist {
+			best, bestDist = i, d
+		}
+	}
+	return candidates[best], true
+}
+
+// abs returns the absolute value of v.
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 // SidePointCount returns how many connection points the shape currently has
 // on the given side.
 func (s *Shape) SidePointCount(side Side) int {
@@ -554,5 +616,60 @@ func (d *Document) ReshapeConnections(shapeID string, side Side, n int) int {
 	if removed > 0 {
 		d.Dirty = true
 	}
+	return removed
+}
+
+// RemoveConnectionPoint removes the connection point at idx from a shape and
+// renumbers the connectors that reference its points: an endpoint on a
+// surviving point follows that point to its new index, and an endpoint on the
+// removed point loses its connector, which is dropped from the document — the
+// same drop logic ReshapeConnections applies to a reshaped side. Endpoints
+// that do not index into the point list at all are left untouched. An
+// out-of-range idx removes nothing. It returns the number of connectors
+// removed.
+func (d *Document) RemoveConnectionPoint(shapeID string, idx int) int {
+	s := d.GetShape(shapeID)
+	if s == nil || idx < 0 || idx >= len(s.Connections) {
+		return 0
+	}
+	mapping := make(map[int]int, len(s.Connections))
+	next := make([]ConnectionPoint, 0, len(s.Connections)-1)
+	for i, cp := range s.Connections {
+		if i == idx {
+			continue
+		}
+		mapping[i] = len(next)
+		next = append(next, cp)
+	}
+	s.Connections = next
+	if len(s.Connections) == 0 {
+		s.Connections = nil
+	}
+	d.Dirty = true
+	kept := d.Connectors[:0]
+	removed := 0
+	for _, c := range d.Connectors {
+		drop := false
+		if c.FromShape == shapeID && c.FromPoint >= 0 {
+			if np, ok := mapping[c.FromPoint]; ok {
+				c.FromPoint = np
+			} else {
+				drop = true
+			}
+		}
+		if !drop && c.ToShape == shapeID && c.ToPoint >= 0 {
+			if np, ok := mapping[c.ToPoint]; ok {
+				c.ToPoint = np
+			} else {
+				drop = true
+			}
+		}
+		if drop {
+			removed++
+			continue
+		}
+		kept = append(kept, c)
+	}
+	d.Connectors = kept
 	return removed
 }

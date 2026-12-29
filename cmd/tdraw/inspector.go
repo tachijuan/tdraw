@@ -36,6 +36,31 @@ var inspectorFillChars = []rune{' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'
 // is the terminal default; the rest are ANSI 256 indices.
 var inspectorColors = []string{"", "196", "208", "226", "76", "45", "205", "141", "244"}
 
+// inspectorFontChrome is the number of modal rows drawn around the font
+// list: the two borders, the title and separator rows, the ten property rows
+// and the connection-point group header, the font group header, the "more
+// fonts" hints above and below the visible page, and the key-hint footer.
+const inspectorFontChrome = 19
+
+// inspectorFontPage returns how many figlet font rows the inspector draws at
+// a time when its modal sits on a canvas of the given height. The font list
+// carries every installed figlet font — hundreds on a machine with the
+// homebrew figlet package — far more than the modal can draw, so the list is
+// windowed to the page containing the cursor (which follows it, so no
+// separate scroll state is needed) and the page grows with the terminal up
+// to a cap. PageUp/PageDown step the cursor by the same amount, so one page
+// press always moves exactly one screenful of fonts.
+func inspectorFontPage(canvasH int) int {
+	page := canvasH - inspectorFontChrome
+	if page < 3 {
+		page = 3
+	}
+	if page > 20 {
+		page = 20
+	}
+	return page
+}
+
 // inspectorBorderOrder is the border-style cycle used by the inspector, in the
 // order the border keys step through it.
 var inspectorBorderOrder = []model.BorderStyle{
@@ -142,10 +167,11 @@ func onOff(b bool) string {
 }
 
 // handleInspectorKey processes keys while the object inspector is open. It is
-// modal: every key belongs to it. Up/Down (and Tab) move the cursor, Left/Right
-// adjust the row under it, Enter applies the font under it, and Esc closes.
-// Undo and redo pass through to the history so the inspector's own edits can be
-// walked back without closing it.
+// modal: every key belongs to it. Up/Down (and Tab) move the cursor,
+// PageUp/PageDown move it a page of font rows at a time, Left/Right adjust the
+// row under it, Enter applies the font under it, and Esc closes. Undo and redo
+// pass through to the history so the inspector's own edits can be walked back
+// without closing it.
 func (m *appModel) handleInspectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
@@ -195,6 +221,14 @@ func (m *appModel) handleInspectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.insp.row > 0 {
 			m.insp.row--
 		}
+		return m, nil
+	case "pgdown":
+		_, canvasH := m.canvasSize()
+		m.insp.row = min(m.insp.row+inspectorFontPage(canvasH), len(rows)-1)
+		return m, nil
+	case "pgup":
+		_, canvasH := m.canvasSize()
+		m.insp.row = max(m.insp.row-inspectorFontPage(canvasH), 0)
 		return m, nil
 	case "left":
 		m.inspectorAdjust(rows[m.insp.row], -1)
@@ -389,6 +423,29 @@ func (m *appModel) inspectorBlock() string {
 		return padModalRight(line, modalInnerWidth)
 	}
 
+	// The font list can run to hundreds of rows (every installed figlet
+	// font), so only one page of it is drawn: the page containing the cursor,
+	// with hint rows counting the fonts hidden above and below. The property
+	// rows above the list are always drawn.
+	fontStart, fontEnd := -1, len(rows)
+	for i, r := range rows {
+		if r.kind == inspRowFont {
+			fontStart = i
+			break
+		}
+	}
+	fontFirst, fontLast, page := 0, 0, 0
+	if fontStart >= 0 {
+		_, canvasH := m.canvasSize()
+		page = inspectorFontPage(canvasH)
+		fontFirst = fontStart
+		if row >= fontStart {
+			fontFirst = min(row-page+1, fontEnd-page)
+		}
+		fontFirst = max(fontFirst, fontStart)
+		fontLast = min(fontFirst+page, fontEnd)
+	}
+
 	title := fmt.Sprintf(" Inspector — %s shape %dx%d at (%d,%d) ",
 		s.Type, s.Width, s.Height, s.X, s.Y)
 
@@ -397,6 +454,9 @@ func (m *appModel) inspectorBlock() string {
 		" "+strings.Repeat("─", modalInnerWidth-1), modalInnerWidth)))
 
 	for i, r := range rows {
+		if r.kind == inspRowFont && (i < fontFirst || i >= fontLast) {
+			continue // windowed out of the visible page of the font list
+		}
 		cursor := i == row
 		label := r.label
 		value := r.value
@@ -409,11 +469,20 @@ func (m *appModel) inspectorBlock() string {
 			label = "  " + label
 		}
 		if r.kind == inspRowFont {
-			// A group header introduces the font list; only the current font
-			// carries a marker.
-			if i == 10 {
-				lines = append(lines, modalHintSty.Render(padModalRight(
-					"  figlet font (enter regenerates the banner)", modalInnerWidth)))
+			// A group header introduces the font list, saying which slice of
+			// it is on screen; only the current font carries a marker.
+			if i == fontFirst {
+				if fontFirst > fontStart {
+					lines = append(lines, modalHintSty.Render(padModalRight(
+						fmt.Sprintf("  ↑ %d more font%s", fontFirst-fontStart, plural(fontFirst-fontStart)),
+						modalInnerWidth)))
+				}
+				header := "  figlet font (enter regenerates the banner)"
+				if fontEnd-fontStart > page {
+					header = fmt.Sprintf("  figlet fonts %d–%d of %d (enter regenerates)",
+						i-fontStart+1, fontLast-fontStart, fontEnd-fontStart)
+				}
+				lines = append(lines, modalHintSty.Render(padModalRight(header, modalInnerWidth)))
 			}
 			label = "  " + r.font.Name
 			if r.value == "on" {
@@ -425,8 +494,14 @@ func (m *appModel) inspectorBlock() string {
 		lines = append(lines, inspRow(cursor, label, value))
 	}
 
+	if fontStart >= 0 && fontLast < fontEnd {
+		lines = append(lines, modalHintSty.Render(padModalRight(
+			fmt.Sprintf("  ↓ %d more font%s (pgdn pages)", fontEnd-fontLast, plural(fontEnd-fontLast)),
+			modalInnerWidth)))
+	}
+
 	lines = append(lines, modalHintSty.Render(padModalRight(
-		" ↑↓ row · ←→ adjust · enter pick · esc close ", modalInnerWidth)))
+		" ↑↓ row · pgup/pgdn page · ←→ adjust · enter pick · esc close ", modalInnerWidth)))
 
 	return modalStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 }

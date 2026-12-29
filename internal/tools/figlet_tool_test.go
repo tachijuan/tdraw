@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/juan/tdraw/internal/figlet"
@@ -117,6 +118,21 @@ func TestFigletToolClickPlacesBanner(t *testing.T) {
 	}
 }
 
+// fontHasLatinArt reports whether the font draws any of the characters the
+// cycling test renders. Some installed fonts (mshebrew210 and friends) carry
+// no Latin glyphs at all, so "A B" comes out blank and one column wide —
+// legitimately narrow, not a layout bug.
+func fontHasLatinArt(f *figlet.Font) bool {
+	for _, ch := range "AB " {
+		for _, row := range f.Letters[ch] {
+			if strings.TrimSpace(row) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // TestFigletToolFontCycling covers the banner shape across every font, so a
 // font whose glyph rows are out of step with its declared height is caught.
 func TestFigletToolFontCycling(t *testing.T) {
@@ -129,7 +145,7 @@ func TestFigletToolFontCycling(t *testing.T) {
 		if shape.Height != font.Rows() {
 			t.Errorf("font %s: banner height = %d, want %d", font.Name, shape.Height, font.Rows())
 		}
-		if shape.Width < font.CellWidth() {
+		if fontHasLatinArt(font) && shape.Width < font.CellWidth() {
 			t.Errorf("font %s: banner width = %d, want at least one cell (%d)",
 				font.Name, shape.Width, font.CellWidth())
 		}
