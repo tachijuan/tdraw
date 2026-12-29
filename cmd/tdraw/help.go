@@ -111,6 +111,7 @@ func (h *HelpOverlay) Render() string {
 		{"drag end", "re-attach"},
 		{"dbl-click ln", "add waypoint"},
 		{"a", "cycle arrows"},
+		{"s", "inspector"},
 		{"del", "delete"},
 		{"sh+G/sh+U", "group"},
 		{"sh+F", "focus mode"},

@@ -132,6 +132,10 @@ type appModel struct {
 	mermaidCursorLine int
 	mermaidCursorCol  int
 
+	// insp is the open Monodraw-style object inspector for the selected shape
+	// ("s"), or nil when it is closed. See inspector.go.
+	insp *inspectorState
+
 	// antsOffset advances the marching-ants dash pattern each frame.
 	// antsPending is true when the animation timer should be running.
 	antsOffset  int
@@ -301,6 +305,12 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleMermaidKey(msg)
 	}
 
+	// The object inspector is modal too: while it is open every key belongs to
+	// it (arrows move, left/right adjust, enter picks a font, esc closes).
+	if m.insp != nil {
+		return m.handleInspectorKey(msg)
+	}
+
 	// The help dialog is modal for the keys that close it: 'q' must not quit
 	// behind it and Esc must not fall through to the tool underneath. It sits
 	// behind the prompt above so a prompt opened over the dialog keeps every
@@ -345,6 +355,21 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.tm.SetActive(m.sel.Key(), m.doc)
 			m.err = ""
 			return m, nil
+		}
+	}
+
+	// 's' opens the Monodraw-style object inspector for the selected shape —
+	// but only while the select tool is active with a selection, so the
+	// connector tool keeps its own 's' (router cycle) and an empty selection
+	// does nothing. The inspector is closed by re-pressing 's' or Esc from
+	// within itself (see handleInspectorKey).
+	if key == "s" && !m.confirmQuit {
+		if active := m.tm.Active(); active != nil && active.Key() == m.sel.Key() {
+			if sel := m.sel.Selected(m.doc); sel != nil {
+				m.openInspector(sel.ID)
+				m.err = ""
+				return m, nil
+			}
 		}
 	}
 
@@ -797,24 +822,41 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 	sx, sy := msg.X, msg.Y-hdr
 	if sx < 0 || sy < 0 {
+		// The event landed in the tool bar. The wheel still scrolls the canvas
+		// from there; a left press on a tool label activates that tool, which is
+		// the same switch the tool's shortcut key performs. Everything else
+		// (title, gaps, releases, other buttons) is dropped so a header click
+		// never reaches the canvas or the active tool.
+		if tea.MouseEvent(msg).IsWheel() && msg.Y >= 0 {
+			m.scrollByWheel(msg)
+		}
+		if msg.Y >= 0 && msg.Y < hdr && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+			key := m.toolAtHeader(msg.X, msg.Y)
+			// Re-activating the current tool would restart an in-progress drag,
+			// so clicking its own label changes nothing.
+			if key != "" && (m.tm.Active() == nil || key != m.tm.Active().Key()) {
+				m.tm.SetActive(key, m.doc)
+				m.err = ""
+			}
+		}
 		return m, nil
 	}
 	wx, wy := m.cv.ScreenToWorld(sx, sy)
 	m.mouseX, m.mouseY = wx, wy
 
 	if tea.MouseEvent(msg).IsWheel() {
-		dx, dy := 0, 0
-		switch msg.Button {
-		case tea.MouseButtonWheelUp:
-			dy = -wheelStep(m.cv.ViewportH)
-		case tea.MouseButtonWheelDown:
-			dy = wheelStep(m.cv.ViewportH)
-		case tea.MouseButtonWheelLeft:
-			dx = -wheelStep(m.cv.ViewportW)
-		case tea.MouseButtonWheelRight:
-			dx = wheelStep(m.cv.ViewportW)
+		m.scrollByWheel(msg)
+		return m, nil
+	}
+
+	// While the object inspector is open it owns the mouse: a press anywhere
+	// dismisses it (click-out to close) and motion is ignored, so a stray drag
+	// behind the dialog cannot move the shape being edited.
+	if m.insp != nil {
+		if msg.Action == tea.MouseActionPress {
+			m.closeInspector()
+			m.err = ""
 		}
-		m.cv.Scroll(dx, dy)
 		return m, nil
 	}
 
@@ -974,6 +1016,23 @@ func wheelStep(viewportSize int) int {
 	return 1
 }
 
+// scrollByWheel scrolls the viewport by one wheel notch in the direction the
+// event reports. It runs wherever the wheel lands, tool bar included.
+func (m *appModel) scrollByWheel(msg tea.MouseMsg) {
+	dx, dy := 0, 0
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		dy = -wheelStep(m.cv.ViewportH)
+	case tea.MouseButtonWheelDown:
+		dy = wheelStep(m.cv.ViewportH)
+	case tea.MouseButtonWheelLeft:
+		dx = -wheelStep(m.cv.ViewportW)
+	case tea.MouseButtonWheelRight:
+		dx = wheelStep(m.cv.ViewportW)
+	}
+	m.cv.Scroll(dx, dy)
+}
+
 func mouseButton(b tea.MouseButton) int {
 	switch b {
 	case tea.MouseButtonMiddle:
@@ -1042,6 +1101,11 @@ func (m *appModel) View() string {
 	// composited after the help overlay so they sit on top of it.
 	if modal := m.modalBlock(); modal != "" {
 		canvasOut = overlayBlock(canvasOut, modal, cw)
+	}
+
+	// The object inspector floats over the canvas like the other dialogs.
+	if insp := m.inspectorBlock(); insp != "" {
+		canvasOut = overlayBlock(canvasOut, insp, cw)
 	}
 
 	var sb strings.Builder
@@ -1650,18 +1714,39 @@ func viewportShifted(doc *model.Document, vx, vy int) *model.Document {
 	return d
 }
 
+// toolBarSpan locates one tool bar segment in the wrapped tool bar: the
+// terminal row it is painted on and the half-open cell range [colStart, colEnd)
+// it covers. toolKey is "" for the "tdraw" title, which selects no tool.
+type toolBarSpan struct {
+	toolKey  string
+	row      int
+	colStart int
+	colEnd   int
+}
+
 // toolBarLines builds the tool bar, wrapping it across as many terminal rows
 // as the labels need so every tool stays visible on narrow terminals. The
 // number of lines is the header height: canvasSize and handleMouse rely on it.
 func (m *appModel) toolBarLines() []string {
+	lines, _ := m.toolBarLayout()
+	return lines
+}
+
+// toolBarLayout builds the tool bar and reports where every segment landed, so
+// a mouse click can be mapped back to the tool label it hits (see
+// toolAtHeader). Wrapping is the same walk the rendered lines come from, and it
+// has to mirror it exactly: the first row is preceded by a space, so its
+// segments start one cell in, while a wrapped row starts at cell 0.
+func (m *appModel) toolBarLayout() ([]string, []toolBarSpan) {
 	width := m.winW
 	if width < 20 {
 		width = 20
 	}
 
 	type segment struct {
-		text string
-		w    int
+		text    string
+		w       int
+		toolKey string // "" for the title segment
 	}
 	segs := make([]segment, 0, len(m.tm.Tools())+1)
 	segs = append(segs, segment{text: titleStyle.Render("tdraw"), w: lipgloss.Width(titleStyle.Render("tdraw"))})
@@ -1674,24 +1759,30 @@ func (m *appModel) toolBarLines() []string {
 			s.text = dimStyle.Render(label)
 		}
 		s.w = lipgloss.Width(s.text)
+		s.toolKey = t.Key()
 		segs = append(segs, s)
 	}
 
 	gapW := lipgloss.Width(toolBarGap)
 	var lines []string
+	var spans []toolBarSpan
 	var cur strings.Builder
-	curW := 1 // leading space
+	cur.WriteString(" ")
+	curW := 1 // leading space, painted above so cells and spans agree
+	row := 0
 	for i, s := range segs {
 		if i > 0 {
 			if curW+gapW+s.w > width {
 				lines = append(lines, cur.String())
 				cur.Reset()
 				curW = 0
+				row++
 			} else {
 				cur.WriteString(toolBarGap)
 				curW += gapW
 			}
 		}
+		spans = append(spans, toolBarSpan{toolKey: s.toolKey, row: row, colStart: curW, colEnd: curW + s.w})
 		cur.WriteString(s.text)
 		curW += s.w
 	}
@@ -1701,7 +1792,23 @@ func (m *appModel) toolBarLines() []string {
 	if len(lines) == 0 {
 		lines = append(lines, "")
 	}
-	return lines
+	return lines, spans
+}
+
+// toolAtHeader returns the key of the tool whose label covers terminal cell
+// (x, y), counted from the top of the window, or "" when that cell holds the
+// title, a gap, or nothing at all.
+func (m *appModel) toolAtHeader(x, y int) string {
+	if x < 0 || y < 0 {
+		return ""
+	}
+	_, spans := m.toolBarLayout()
+	for _, s := range spans {
+		if s.row == y && x >= s.colStart && x < s.colEnd {
+			return s.toolKey
+		}
+	}
+	return ""
 }
 
 func (m *appModel) statusBar(cw int) string {
@@ -1756,6 +1863,9 @@ func (m *appModel) statusBar(cw int) string {
 		}
 		extra += fmt.Sprintf(" | conn %d waypoints", len(conn.Waypoints))
 	}
+	if m.insp != nil {
+		hint = "inspector: up/down row, left/right adjust, enter pick font, esc close"
+	}
 	mode := "ext"
 	if model.ASCIIOnly() {
 		mode = "ascii"
@@ -1784,13 +1894,21 @@ func (m *appModel) statusBar(cw int) string {
 
 // version is the current release. It is shown by --version and by the help
 // overlay (which reads it from the app model).
-const version = "0.3.1"
+const version = "0.3.2"
 
 // usageText is the usage message printed for --help and for a bad command line.
 const usageText = `tdraw ` + version + ` - ASCII drawing TUI
 
 usage:
   tdraw [file]           start with a new or existing drawing
+  tdraw --export <file>  render <file> to plain text and exit, without
+                         starting the TUI (accepts .tdraw and .mmd files;
+                         the file may also be given as the positional arg)
+  tdraw --ascii          flatten the drawing to pure ASCII, with no box
+                         or unicode glyphs (companion of --export; also
+                         sets the drawing mode when starting the TUI)
+  tdraw -o <path>        with --export: write the export to <path>
+                         instead of stdout
   tdraw --help, -h       show this help
   tdraw --version, -v    print version and exit
 
@@ -1802,40 +1920,96 @@ examples:
   tdraw                        start a new empty drawing
   tdraw mywork.tdraw           load an existing drawing
   tdraw diagram.mmd            import a mermaid diagram
+  tdraw --export diagram.mmd   export a mermaid diagram as plain text
+  tdraw --export --ascii mywork.tdraw -o mywork.txt
+                               ASCII-only export of a drawing to a file
 
 `
+
+// cliFlags holds the command-line flags parsed out of os.Args[1:]; the
+// positional file argument is returned separately by parseArgs.
+type cliFlags struct {
+	usage       bool // --help / -h: print usageText and exit
+	versionFlag bool // --version / -v: print version and exit
+	export      bool // --export: render the drawing to plain text and exit
+	exportPath  string
+	// file passed to --export itself; it may also arrive as the positional
+	// argument, which parseArgs folds into this field.
+	ascii   bool   // --ascii: flatten glyphs to pure ASCII
+	outPath string // -o: write the export to this file instead of stdout
+}
 
 // parseArgs interprets tdraw's command-line arguments (os.Args[1:]):
 //
 //   - no positional argument: path is "" and the app starts with an empty
 //     document;
-//   - --help or -h: usage is true (print usageText to stdout, exit 0);
-//   - --version or -v: version is true (print version to stdout, exit 0);
+//   - --help or -h: flags.usage is true (print usageText to stdout, exit 0);
+//   - --version or -v: flags.versionFlag is true (print version, exit 0);
+//   - --export [file]: flags.export is true; the file may follow the flag
+//     directly or be the sole positional argument (render it and exit);
+//   - --ascii: flags.ascii is true (pure-ASCII drawing mode);
+//   - -o <path>: flags.outPath is set; it requires --export;
 //   - exactly one positional argument: path is that file;
-//   - more than one positional argument, or an unknown flag: err is set
-//     (print it plus usageText to stderr, exit 1).
-func parseArgs(args []string) (path string, usage bool, versionFlag bool, err error) {
-	for _, a := range args {
+//   - more than one positional argument, a missing flag value, --export
+//     without a file, or an unknown flag: err is set (print it plus
+//     usageText to stderr, exit 1).
+func parseArgs(args []string) (string, cliFlags, error) {
+	var f cliFlags
+	var path string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		switch a {
 		case "--help", "-h":
-			return "", true, false, nil
+			return "", cliFlags{usage: true}, nil
 		case "--version", "-v":
-			return "", false, true, nil
+			return "", cliFlags{versionFlag: true}, nil
+		case "--ascii":
+			f.ascii = true
+		case "--export":
+			if f.export {
+				return "", f, fmt.Errorf("tdraw: duplicate --export")
+			}
+			f.export = true
+			// The file may follow the flag directly; a following flag or a
+			// missing value is handled after the loop (the positional path).
+			if i+1 < len(args) && (args[i+1] == "-" || !strings.HasPrefix(args[i+1], "-")) {
+				f.exportPath = args[i+1]
+				i++
+			}
+		case "-o":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return "", f, fmt.Errorf("tdraw: -o requires a path")
+			}
+			f.outPath = args[i+1]
+			i++
 		case "-":
 			// A bare dash is a positional argument, not a flag.
 		default:
 			if strings.HasPrefix(a, "-") {
-				return "", false, false, fmt.Errorf("tdraw: unknown flag %q", a)
+				return "", f, fmt.Errorf("tdraw: unknown flag %q", a)
 			}
-		}
-		if a != "-" {
 			if path != "" {
-				return "", false, false, fmt.Errorf("tdraw: too many arguments")
+				return "", f, fmt.Errorf("tdraw: too many arguments")
 			}
 			path = a
 		}
 	}
-	return path, false, false, nil
+	if f.outPath != "" && !f.export {
+		return path, f, fmt.Errorf("tdraw: -o requires --export")
+	}
+	if f.export {
+		if f.exportPath == "" {
+			// The file may be given as the positional argument instead.
+			f.exportPath = path
+			path = ""
+		} else if path != "" && path != f.exportPath {
+			return path, f, fmt.Errorf("tdraw: too many arguments")
+		}
+		if f.exportPath == "" {
+			return "", f, fmt.Errorf("tdraw: --export requires a file")
+		}
+	}
+	return path, f, nil
 }
 
 // openStartupFile applies a command-line file argument to a freshly built
@@ -1889,20 +2063,85 @@ func openStartupFile(m *appModel, path string) {
 	m.err = fmt.Sprintf("Imported mermaid from %s (%d shapes, %d connectors)", path, len(imported.Shapes), len(imported.Connectors))
 }
 
+// runExport renders the file at path to plain text without starting the TUI.
+// The file is loaded exactly the way a startup file argument is (see
+// openStartupFile): first as .tdraw JSON, then as mermaid. The rendering
+// reuses the same path ctrl+e exports through (fileio.RenderCanvasToText), so
+// the output matches the in-app export: the drawing is cropped to its content,
+// freehand cells composite under the shapes, and connectors are routed over
+// them. When asciiOnly is set, glyphs are flattened to pure ASCII for the
+// duration of the render (the mode is restored afterwards). If outPath is not
+// "", the text is also written there. The rendered text is returned.
+func runExport(path string, asciiOnly bool, outPath string) (string, error) {
+	if path == "" {
+		return "", fmt.Errorf("tdraw: --export requires a file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("tdraw: read %s: %w", path, err)
+	}
+
+	// Try the native format first, then mermaid — the same dual-format
+	// detection openStartupFile performs.
+	doc, err := fileio.Load(path)
+	if err != nil || doc == nil {
+		imported, merr := mermaid.Parse(string(data))
+		if merr != nil || len(imported.Shapes) == 0 {
+			return "", fmt.Errorf("tdraw: %s is neither a .tdraw file nor valid mermaid", path)
+		}
+		doc = imported
+	}
+
+	// Render under the requested drawing mode, then restore the previous one
+	// so a caller (a test) that flips the mode is not left holding it.
+	prev := model.ASCIIOnly()
+	model.SetASCIIOnly(asciiOnly)
+	defer model.SetASCIIOnly(prev)
+
+	cv := canvas.NewCanvas(doc, doc.Width, doc.Height)
+	text := fileio.RenderCanvasToText(cv, doc)
+
+	if outPath != "" {
+		if err := os.WriteFile(outPath, []byte(text), 0o644); err != nil {
+			return "", fmt.Errorf("tdraw: write %s: %w", outPath, err)
+		}
+	}
+	return text, nil
+}
+
 func main() {
-	path, usage, versionFlag, err := parseArgs(os.Args[1:])
-	if usage {
-		fmt.Print(usageText)
-		return
-	}
-	if versionFlag {
-		fmt.Printf("tdraw %s\n", version)
-		return
-	}
+	path, flags, err := parseArgs(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		fmt.Fprint(os.Stderr, usageText)
 		os.Exit(1)
+	}
+	if flags.usage {
+		fmt.Print(usageText)
+		return
+	}
+	if flags.versionFlag {
+		fmt.Printf("tdraw %s\n", version)
+		return
+	}
+	if flags.export {
+		// Export and exit: no TUI is started on this path.
+		text, err := runExport(flags.exportPath, flags.ascii, flags.outPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if flags.outPath != "" {
+			fmt.Printf("Exported to %s\n", flags.outPath)
+			return
+		}
+		fmt.Print(text)
+		return
+	}
+	if flags.ascii {
+		// Start the TUI in the same pure-ASCII drawing mode the 'm' key
+		// toggles at runtime.
+		model.SetASCIIOnly(true)
 	}
 	m := initialModel()
 	if path != "" {

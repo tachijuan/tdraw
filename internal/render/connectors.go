@@ -10,9 +10,13 @@ import (
 
 // Colors used by connector rendering. Values are ANSI 256-color indices.
 const (
-	// ColorConnector is the default line color of a connector.
+	// ColorConnector is the default line color of a connector in the extended
+	// (non-ASCII) drawing mode. Plain-ASCII mode gives connectors no color of
+	// their own: they fall back to the color the shapes themselves render in
+	// when they carry no FGColor — see defaultConnectorColor.
 	ColorConnector = "33"
-	// ColorConnectionPoint marks an available connection point.
+	// ColorConnectionPoint marks an available connection point in the extended
+	// drawing mode; plain-ASCII mode marks them in the shape's own color.
 	ColorConnectionPoint = "245"
 )
 
@@ -130,12 +134,30 @@ func (r *Renderer) renderConnectorRoute(buf *CellBuffer, conn *model.Connector, 
 }
 
 // connectorColor returns the colour a connector draws in: the colour of its
-// source shape when it has one, the default connector colour otherwise.
+// source shape when it has one, empty otherwise. An empty colour defers to
+// defaultConnectorColor, the drawing mode's default, which the route and
+// label painters resolve before painting a cell.
 func connectorColor(doc *model.Document, conn *model.Connector) string {
 	if fromShape := doc.GetShape(conn.FromShape); fromShape != nil && fromShape.FGColor != "" {
 		return fromShape.FGColor
 	}
 	return ""
+}
+
+// defaultConnectorColor returns the colour a connector draws in when its
+// endpoint shapes carry no foreground colour of their own.
+//
+// In plain-ASCII mode a connector must match the diagram items it links: a
+// shape drawn without an FGColor carries no colour at all (renderBody passes
+// the empty FGColor straight into the cell, leaving it at the terminal
+// default), so a connector between such shapes draws in that same default
+// instead of a colour of its own. The extended mode keeps the connector's own
+// default, the blue of ColorConnector.
+func defaultConnectorColor() string {
+	if model.ASCIIOnly() {
+		return ""
+	}
+	return ColorConnector
 }
 
 // shapeOutlineGlyphs renders a shape's border on its own and returns every cell
@@ -195,7 +217,7 @@ func (r *Renderer) renderConnectorLabel(buf *CellBuffer, path []connector.Pt, la
 		return
 	}
 	if fg == "" {
-		fg = ColorConnector
+		fg = defaultConnectorColor()
 	}
 	lines := strings.Split(label, "\n")
 	if len(lines) == 1 {
@@ -441,7 +463,7 @@ func (r *Renderer) drawRoute(buf *CellBuffer, path []connector.Pt, style model.C
 		return
 	}
 	if fg == "" {
-		fg = ColorConnector
+		fg = defaultConnectorColor()
 	}
 
 	// A route is a list of corner points, so it has to be walked cell by cell
@@ -463,7 +485,7 @@ func (r *Renderer) drawRoute(buf *CellBuffer, path []connector.Pt, style model.C
 // drawRouteLines draws the line cells of an expanded route.
 func (r *Renderer) drawRouteLines(buf *CellBuffer, cells []connector.Pt, diag map[connector.Pt]rune, style model.ConnectorStyle, fg string, fromOutline, toOutline map[connector.Pt]rune) {
 	if fg == "" {
-		fg = ColorConnector
+		fg = defaultConnectorColor()
 	}
 	onPath := make(map[connector.Pt]bool, len(cells))
 	for _, p := range cells {
@@ -513,7 +535,7 @@ func (r *Renderer) drawRouteLines(buf *CellBuffer, cells []connector.Pt, diag ma
 // never painted over by a line drawn later.
 func (r *Renderer) drawRouteHeads(buf *CellBuffer, cells []connector.Pt, arrowStart, arrowEnd bool, fg string, fromOutline, toOutline map[connector.Pt]rune) {
 	if fg == "" {
-		fg = ColorConnector
+		fg = defaultConnectorColor()
 	}
 	if arrowEnd {
 		// The head points the way the connector is travelling, at the border it
@@ -888,9 +910,19 @@ func asciiJunctionGlyph(up, down, left, right bool) rune {
 // RenderConnectionPoints marks the connection points of a shape so the user can
 // see where a connector can be attached. The point whose index matches hover is
 // drawn as the active point; pass -1 when nothing is hovered.
+//
+// In plain-ASCII mode the available points draw in the shape's own colour —
+// its FGColor when it carries one, the shapes' uncoloured default otherwise —
+// so they match the connectors drawn from them, exactly like the shape itself.
+// The extended mode keeps the dedicated point colour. The hovered point keeps
+// the selection colour in both modes.
 func (r *Renderer) RenderConnectionPoints(buf *CellBuffer, shape *model.Shape, hover int) {
 	if r == nil || buf == nil || shape == nil || shape.Hidden {
 		return
+	}
+	fg := ColorConnectionPoint
+	if model.ASCIIOnly() {
+		fg = shape.FGColor
 	}
 	for i := range shape.Connections {
 		x, y := shape.ConnectionPointWorldPos(i)
@@ -898,7 +930,7 @@ func (r *Renderer) RenderConnectionPoints(buf *CellBuffer, shape *model.Shape, h
 			buf.Set(x, y, Cell{Rune: RuneConnectionPointActive, FGColor: ColorSelected})
 			continue
 		}
-		buf.Set(x, y, Cell{Rune: connectionPointRune(), FGColor: ColorConnectionPoint})
+		buf.Set(x, y, Cell{Rune: connectionPointRune(), FGColor: fg})
 	}
 }
 

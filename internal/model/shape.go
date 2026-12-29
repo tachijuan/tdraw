@@ -404,3 +404,155 @@ func (s *Shape) DefaultConnectionPoints() []ConnectionPoint {
 		{Side: SideLeft, OffsetX: inset, OffsetY: mid},
 	}
 }
+
+// SidePointCount returns how many connection points the shape currently has
+// on the given side.
+func (s *Shape) SidePointCount(side Side) int {
+	n := 0
+	for _, cp := range s.Connections {
+		if cp.Side == side {
+			n++
+		}
+	}
+	return n
+}
+
+// SidePointSpan returns the length of the given side in cells: the width for
+// the top and bottom edges, the height for the left and right ones. It is the
+// span connection-point offsets are spread along.
+func (s *Shape) SidePointSpan(side Side) int {
+	_, _, w, h := s.Bounds()
+	if side == SideTop || side == SideBottom {
+		return w
+	}
+	return h
+}
+
+// SpreadSideOffsets returns n offsets spread evenly along a side of span cells,
+// in the range [1, span-1] — one cell clear of the corners. A single point sits
+// at the middle of the side, matching DefaultConnectionPoints; more points are
+// distributed evenly between the first and last interior cells. n is clamped to
+// [0, span-1]: a side cannot hold more points than it has interior cells.
+func SpreadSideOffsets(n, span int) []int {
+	maxN := span - 1
+	if maxN < 0 {
+		maxN = 0
+	}
+	if n < 0 {
+		n = 0
+	}
+	if n > maxN {
+		n = maxN
+	}
+	if n == 0 {
+		return nil
+	}
+	if n == 1 {
+		return []int{span / 2}
+	}
+	out := make([]int, n)
+	for i := range out {
+		out[i] = 1 + i*(span-2)/(n-1)
+	}
+	return out
+}
+
+// SetSideConnectionCount sets the number of connection points on one side of
+// the shape to n, spreading them evenly along that side. Points on the other
+// sides are kept as they are, but the shape's point list is rebuilt around the
+// changed side, so a surviving point's index in Connections can move.
+//
+// The returned map gives the old index to new index for every point that
+// survived; indices of removed points (the tail of the side's previous points)
+// are absent. Callers use it to renumber connector endpoints — see
+// ReshapeConnections.
+func (s *Shape) SetSideConnectionCount(side Side, n int) map[int]int {
+	var old []int
+	for i, cp := range s.Connections {
+		if cp.Side == side {
+			old = append(old, i)
+		}
+	}
+	span := s.SidePointSpan(side)
+	offsets := SpreadSideOffsets(n, span)
+	n = len(offsets)
+
+	_, _, w, h := s.Bounds()
+	mapping := make(map[int]int, len(s.Connections))
+	next := make([]ConnectionPoint, 0, len(s.Connections)+n)
+	for i, cp := range s.Connections {
+		if cp.Side == side {
+			continue
+		}
+		mapping[i] = len(next)
+		next = append(next, cp)
+	}
+	for j, off := range offsets {
+		cp := ConnectionPoint{Side: side}
+		switch side {
+		case SideTop:
+			cp.OffsetX, cp.OffsetY = off, 0
+		case SideBottom:
+			cp.OffsetX, cp.OffsetY = off, h
+		case SideLeft:
+			cp.OffsetX, cp.OffsetY = s.RowLeftInset(off), off
+		case SideRight:
+			cp.OffsetX, cp.OffsetY = w-s.RowLeftInset(off), off
+		}
+		// The j-th point that was already on this side keeps its identity and
+		// follows the j-th spread slot; later slots are new points.
+		if j < len(old) {
+			mapping[old[j]] = len(next)
+		}
+		next = append(next, cp)
+	}
+	s.Connections = next
+	if len(s.Connections) == 0 {
+		s.Connections = nil
+	}
+	return mapping
+}
+
+// ReshapeConnections sets the number of connection points on one side of the
+// shape and renumbers the connectors that reference its points: an endpoint on
+// a surviving point follows that point to its new index, an endpoint on a
+// removed point loses its connector, and the connector is dropped from the
+// document. Endpoints that do not index into the point list at all (negative,
+// relying on ConnectionPointWorldPos's default fallback) are left untouched.
+// It returns the number of connectors removed.
+func (d *Document) ReshapeConnections(shapeID string, side Side, n int) int {
+	s := d.GetShape(shapeID)
+	if s == nil {
+		return 0
+	}
+	mapping := s.SetSideConnectionCount(side, n)
+	kept := d.Connectors[:0]
+	removed := 0
+	for _, c := range d.Connectors {
+		drop := false
+		if c.FromShape == shapeID && c.FromPoint >= 0 {
+			if np, ok := mapping[c.FromPoint]; ok {
+				c.FromPoint = np
+			} else {
+				drop = true
+			}
+		}
+		if !drop && c.ToShape == shapeID && c.ToPoint >= 0 {
+			if np, ok := mapping[c.ToPoint]; ok {
+				c.ToPoint = np
+			} else {
+				drop = true
+			}
+		}
+		if drop {
+			removed++
+			continue
+		}
+		kept = append(kept, c)
+	}
+	d.Connectors = kept
+	if removed > 0 {
+		d.Dirty = true
+	}
+	return removed
+}
