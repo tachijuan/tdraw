@@ -1,6 +1,8 @@
 package figlet
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -241,17 +243,27 @@ func TestRenderTrimsTheGridOnly(t *testing.T) {
 }
 
 // fontMeasuresWordGap reports whether the "A B" rendering is something the
-// space-gap tests below can measure: the space cell must be blank (a handful
-// of real installed fonts — ticksslant, contrast, ... — draw their space as a
-// diagonal or a rule, which legitimately narrows the gap), and at least one
+// space-gap tests below can measure: the font's space glyph must carry a
+// hardblank — the character real FIGlet fonts and the built-in fonts draw
+// their spaces with, and the one thing smushing cannot eat — and at least one
 // of the two letters must carry art (mshebrew210 and friends have no Latin
 // glyphs at all, so their banner is blank and there is no ink to measure
-// between). Such fonts are skipped, not treated as broken.
+// between). Fonts whose space is an ordinary blank can legitimately collapse
+// the word gap under kerning — the figlet(1) binary collapses it the same way
+// (nvscript and friends) — so they are skipped, not treated as broken.
 func fontMeasuresWordGap(f *Font) bool {
+	if f.HardBlank == 0 {
+		return false
+	}
+	hasHardblank := false
 	for _, row := range f.Letters[' '] {
-		if strings.TrimRight(row, " ") != "" {
-			return false
+		if strings.ContainsRune(row, f.HardBlank) {
+			hasHardblank = true
+			break
 		}
+	}
+	if !hasHardblank {
+		return false
 	}
 	for _, ch := range []rune{'A', 'B'} {
 		for _, row := range f.Letters[ch] {
@@ -263,79 +275,163 @@ func fontMeasuresWordGap(f *Font) bool {
 	return false
 }
 
-// TestRenderSpaceOccupiesAWholeCell checks that a space reads as a word gap
-// rather than a sliver: the blank run it leaves between two words is at least a
-// whole character cell wide.
-func TestRenderSpaceOccupiesAWholeCell(t *testing.T) {
+// TestRenderSpaceLeavesAWordGap checks that a space reads as a word gap rather
+// than a sliver: the blank run it leaves between two words is at least one
+// column wide, the space makes the banner strictly wider than the same text
+// without it, and every extra space widens it again. The hardblank in the
+// space glyph is what guarantees this — smushing cannot eat it, so the gap
+// between the words survives however tightly the letters kern.
+func TestRenderSpaceLeavesAWordGap(t *testing.T) {
 	for _, font := range AvailableFonts() {
 		if !fontMeasuresWordGap(font) {
 			continue // see fontMeasuresWordGap
 		}
-		cell := font.CellWidth()
-		rows := strings.Split(Render("A B", font), "\n")
 		widest := 0
-		for _, row := range rows {
+		for _, row := range strings.Split(Render("A B", font), "\n") {
 			if gap := spaceRunBetweenInk(row); gap > widest {
 				widest = gap
 			}
 		}
-		if widest < cell {
-			t.Errorf("Render(%q, %s): the space leaves a %d column gap, want at least %d (one cell):\n%s",
-				"A B", font.Name, widest, cell, Render("A B", font))
+		if widest < 1 {
+			t.Errorf("Render(%q, %s): the space leaves no blank column between the words:\n%s",
+				"A B", font.Name, Render("A B", font))
+		}
+		if got, want := font.Width("A B"), font.Width("AB"); got <= want {
+			t.Errorf("%s: \"A B\" is %d wide, \"AB\" is %d: the space did not widen the banner",
+				font.Name, got, want)
+		}
+		if got, want := font.Width("A  B"), font.Width("A B"); got <= want {
+			t.Errorf("%s: \"A  B\" is %d wide, \"A B\" is %d: the second space did not widen the banner",
+				font.Name, got, want)
 		}
 	}
 }
 
-// TestRenderSpaceColumnsAreStable checks the cell grid directly: the second
-// word of "A B" starts exactly one whole cell (plus the letter spacing) later
-// than the second word of "AB", on every row.
-func TestRenderSpaceColumnsAreStable(t *testing.T) {
-	for _, font := range AvailableFonts() {
-		if !fontMeasuresWordGap(font) {
-			continue // see fontMeasuresWordGap
-		}
-		step := font.CellWidth() + 1 // one cell plus the spacing between cells
-		withSpace := strings.Split(Render("A B", font), "\n")
-		without := strings.Split(Render("AB", font), "\n")
-		for i := range withSpace {
-			// Compare where the *second* word starts: one cell in, the other two.
-			a, b := firstInkFrom(withSpace[i], step), firstInkFrom(without[i], step)
-			if a < 0 && b < 0 {
-				continue
-			}
-			if a-b != step {
-				t.Errorf("Render(%q, %s) row %d: the second word starts %d columns later than in \"AB\", want %d:\n%s",
-					"A B", font.Name, i, a-b, step, Render("A B", font))
-			}
-		}
-	}
-}
-
-// TestFontWidthCountsSpaces covers the width arithmetic: a space has to be
-// charged the same cell as any other character, and each extra character costs
-// exactly one cell plus the spacing.
+// TestFontWidthCountsSpaces covers the width arithmetic: the width is the grid
+// RenderGrid lays out, kerning included. Kerning may only pull glyphs together,
+// never spread them past the sum of their own widths, and a hardblank space
+// always adds width.
 func TestFontWidthCountsSpaces(t *testing.T) {
 	for _, font := range AvailableFonts() {
-		cell := font.CellWidth()
-		if got := font.Width(" "); got != cell {
-			t.Errorf("%s.Width(\" \") = %d, want %d (one cell)", font.Name, got, cell)
-		}
 		if got := font.Width(""); got != 0 {
 			t.Errorf("%s.Width(\"\") = %d, want 0", font.Name, got)
 		}
-		if got := font.Width("A"); got != cell {
-			t.Errorf("%s.Width(\"A\") = %d, want %d", font.Name, got, cell)
+		// Two glyphs laid side by side may smush, but never end up wider than
+		// the two glyphs measured on their own.
+		if got, want := font.Width("AB"), font.Width("A")+font.Width("B"); got > want {
+			t.Errorf("%s: Width(\"AB\") = %d, wider than Width(\"A\")+Width(\"B\") = %d: kerning must not widen the banner",
+				font.Name, got, want)
 		}
-		if got, want := font.Width("A B")-font.Width("AB"), cell+1; got != want {
-			t.Errorf("%s: adding a space widens the banner by %d, want %d", font.Name, got, want)
+		if fontMeasuresWordGap(font) {
+			if got, want := font.Width("A B"), font.Width("AB"); got <= want {
+				t.Errorf("%s: adding a space does not widen the banner (%d, want more than %d)",
+					font.Name, got, want)
+			}
 		}
-		if got, want := font.Width("A  B")-font.Width("A B"), cell+1; got != want {
-			t.Errorf("%s: another space widens the banner by %d, want %d (one cell plus spacing)", font.Name, got, want)
+	}
+}
+
+// goldenStandardHi is the exact banner the figlet 2.2.5 binary prints for "Hi"
+// in the system Standard.flf (captured with `figlet -w 500 -f Standard Hi`,
+// right-trimmed), and goldenStandardAV the same for "AV". tdraw's layout is a
+// port of the binary's smushing algorithm, so it must produce these columns
+// exactly — the giant letter spacing of the old fixed-cell layout is what
+// these goldens pin down.
+var (
+	goldenStandardHi = " _   _ _ \n| | | (_)\n| |_| | |\n|  _  | |\n|_| |_|_|"
+	goldenStandardAV = "    ___     __\n   / \\ \\   / /\n  / _ \\ \\ / / \n / ___ \\ V /  \n/_/   \\_\\_/   "
+)
+
+// systemStandardFont parses the Standard.flf installed in this machine's figlet
+// directories, bypassing the built-in that shadows the name in GetFont. It
+// skips the test when the machine has no such font.
+func systemStandardFont(t *testing.T) *Font {
+	t.Helper()
+	t.Setenv("FIGLET_FONTDIR", "") // the standard install locations
+	for _, dir := range ExternalFontDirs() {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
 		}
-		// Width must describe what Render actually lays out, spaces included.
-		if got, want := font.Width("HI THERE"), font.Width("HITHERE")+cell+1; got != want {
-			t.Errorf("%s.Width(\"HI THERE\") = %d, want %d", font.Name, got, want)
+		for _, e := range entries {
+			if !strings.EqualFold(e.Name(), "standard.flf") && !strings.EqualFold(e.Name(), "standard.flc") {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				continue
+			}
+			font, err := parseFLF(data, "standard")
+			if err != nil {
+				continue
+			}
+			return font
 		}
+	}
+	t.Skip("no system standard.flf on this machine")
+	return nil
+}
+
+// normalizeBanner right-trims every row of a banner and drops trailing blank
+// rows, so a rendered banner and a captured figlet(1) output can be compared
+// without tripping over the trailing blanks each of them carries.
+func normalizeBanner(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " ")
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// TestRenderMatchesFigletBinary pins tdraw's layout against the real figlet
+// output for the system Standard font: the kerned banner must come out with
+// the same columns as `figlet -f Standard`, word spacing included.
+func TestRenderMatchesFigletBinary(t *testing.T) {
+	font := systemStandardFont(t)
+	for _, tt := range []struct {
+		text   string
+		golden string
+	}{
+		{"Hi", goldenStandardHi},
+		{"AV", goldenStandardAV},
+	} {
+		got := normalizeBanner(Render(tt.text, font))
+		want := normalizeBanner(tt.golden)
+		if got != want {
+			t.Errorf("Render(%q, system Standard) =\n%s\nwant (figlet 2.2.5 binary):\n%s", tt.text, got, want)
+		}
+		// The golden's widest row is the layout's column count: the banner
+		// grid may pad a trailing bearing column onto it, but must not be
+		// wider than the real figlet's banner by more than that.
+		goldenW := 0
+		for _, line := range strings.Split(want, "\n") {
+			if n := utf8.RuneCountInString(line); n > goldenW {
+				goldenW = n
+			}
+		}
+		if w := font.Width(tt.text); w > goldenW+1 {
+			t.Errorf("Render(%q): width %d, golden banner is %d columns", tt.text, w, goldenW)
+		}
+	}
+}
+
+// TestRenderBuiltinLetterSpacingIsTight is the regression test for the giant
+// spacing on the built-in fonts: the old layout charged every character a full
+// cell plus a separator, so "Hi" came out two cells wider per letter than the
+// art needs. The smushed layout must keep the letters within a column of each
+// other — the exact banner is pinned, so any relayout shows up here.
+func TestRenderBuiltinLetterSpacingIsTight(t *testing.T) {
+	const want = "#     #######\n#     #  #\n#######  #\n#     #  #\n#     #######"
+	if got := normalizeBanner(Render("Hi", Standard)); got != want {
+		t.Errorf("Render(\"Hi\", Standard) =\n%s\nwant:\n%s", got, want)
+	}
+	// Whatever the glyphs do, the banner may not be wider than the two glyphs
+	// measured apart plus a single separator column.
+	if w, limit := Standard.Width("Hi"), Standard.Width("H")+Standard.Width("I")+1; w > limit {
+		t.Errorf("Standard.Width(\"Hi\") = %d, want at most %d (the two glyphs plus one column)", w, limit)
 	}
 }
 

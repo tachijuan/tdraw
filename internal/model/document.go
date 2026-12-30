@@ -197,6 +197,38 @@ func (d *Document) MoveShape(id string, dx, dy int) {
 	d.Dirty = true
 }
 
+// TranslateConnectorWaypoints shifts the waypoints of every connector whose
+// two endpoints are both in the moved set by (dx, dy), processing each
+// connector exactly once — a connector between two moved shapes must never be
+// shifted twice (e.g. once per moved endpoint). Each connector is treated on
+// its own, so a directly selected connector follows the move by the same rule
+// as one covered by a lasso.
+//
+// A connector with exactly ONE endpoint moved keeps its waypoints where they
+// are: its route is redrawn from the moved endpoint's new connection point
+// through the remaining waypoints, which is what an automatically routed
+// connector already does when one of its shapes moves (its route is
+// recomputed on every render). Only the both-endpoints-moved case translates,
+// because there the whole route — waypoints included — describes geometry
+// between two shapes that moved together.
+func (d *Document) TranslateConnectorWaypoints(moved map[string]bool, dx, dy int) {
+	shifted := false
+	for i := range d.Connectors {
+		c := &d.Connectors[i]
+		if !moved[c.FromShape] || !moved[c.ToShape] {
+			continue
+		}
+		for j := range c.Waypoints {
+			c.Waypoints[j].X += dx
+			c.Waypoints[j].Y += dy
+		}
+		shifted = true
+	}
+	if shifted {
+		d.Dirty = true
+	}
+}
+
 // ContentBounds returns the bounding box of all shapes in the document.
 func (d *Document) ContentBounds() (minX, minY, maxX, maxY int) {
 	if len(d.Shapes) == 0 {

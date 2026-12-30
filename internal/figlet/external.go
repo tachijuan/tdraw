@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // externalOnce guards the one-time scan of the font directories, and
@@ -104,11 +105,47 @@ func loadExternalFonts() []*Font {
 
 // flfHeader carries the header fields the glyph data needs. The remaining
 // header numbers (Baseline, Max_Length, Old_Layout, ...) only steer smushing
-// and layout, which tdraw's fixed-cell rendering does not use.
+// and layout details tdraw does not model.
 type flfHeader struct {
 	hardblank    string
 	height       int
 	commentLines int
+	smushMode    int
+}
+
+// headerSmushMode derives the font's smushmode from the header numbers the
+// way figlet(1)'s reader does: a header carrying the full-layout number
+// (seven or more numbers after the hardblank) states its smushmode directly;
+// an older header's Old_Layout number is decoded into one — 0 means kerning
+// only, a negative number means no smushing at all, and anything else is a
+// set of rule bits plus the master smush enable.
+func headerSmushMode(nums []int) int {
+	if len(nums) >= 7 {
+		return nums[6]
+	}
+	smush := 0
+	if len(nums) >= 4 {
+		smush = nums[3] // Old_Layout
+	}
+	switch {
+	case smush == 0:
+		return smKern
+	case smush < 0:
+		return 0
+	default:
+		return (smush & 31) | smSmush
+	}
+}
+
+// hardblankRune returns the header's hardblank as a rune, or 0 when the font
+// uses an ordinary space as its hardblank — there is then no character to
+// tell apart from the blanks glyphs carry as side bearings.
+func (h *flfHeader) hardblankRune() rune {
+	if h.hardblank == "" || h.hardblank == " " {
+		return 0
+	}
+	r, _ := utf8.DecodeRuneInString(h.hardblank)
+	return r
 }
 
 // parseFLFHeader parses a font file's header line: the "flf2a" or "flc2a"
@@ -143,6 +180,7 @@ func parseFLFHeader(line, magic string) (*flfHeader, error) {
 	if h.commentLines < 0 {
 		h.commentLines = 0
 	}
+	h.smushMode = headerSmushMode(nums)
 	return h, nil
 }
 
@@ -165,8 +203,10 @@ func splitFontLines(data string) []string {
 //
 // Each glyph is exactly h.height lines. Every line loses its endmarks the way
 // the figlet(1) reader does — trailing whitespace is dropped, then the last
-// run of identical characters — and hardblanks are replaced by ordinary
-// spaces, which is what figlet prints in their place.
+// run of identical characters. Hardblanks are kept as they are in the font
+// file: the layout smashes them like the figlet(1) binary smashes its own
+// hardblanks (they resist being overwritten, which is what keeps word gaps),
+// and rendering prints them as ordinary spaces.
 func readGlyphs(lines []string, h *flfHeader) (map[rune][]string, error) {
 	codes := make([]int, 0, 102)
 	for c := 32; c <= 126; c++ {
@@ -209,14 +249,6 @@ func readGlyphs(lines []string, h *flfHeader) (map[rune][]string, error) {
 		read(code)
 	}
 
-	// Hardblanks are an internal smushing device; on screen they are spaces.
-	if h.hardblank != " " {
-		for _, rows := range letters {
-			for j, row := range rows {
-				rows[j] = strings.ReplaceAll(row, h.hardblank, " ")
-			}
-		}
-	}
 	return letters, nil
 }
 
@@ -289,10 +321,12 @@ func parseFLF(data []byte, name string) (*Font, error) {
 		return nil, err
 	}
 	return &Font{
-		Name:     name,
-		Letters:  letters,
-		Height:   h.height,
-		Comments: strings.Join(lines[1:1+h.commentLines], "\n"),
+		Name:      name,
+		Letters:   letters,
+		Height:    h.height,
+		Comments:  strings.Join(lines[1:1+h.commentLines], "\n"),
+		HardBlank: h.hardblankRune(),
+		SmushMode: h.smushMode,
 	}, nil
 }
 
@@ -337,9 +371,11 @@ func parseFLC(data []byte, name string) (*Font, error) {
 		return nil, err
 	}
 	return &Font{
-		Name:     name,
-		Letters:  letters,
-		Height:   h.height,
-		Comments: strings.Join(lines[1:1+h.commentLines], "\n"),
+		Name:      name,
+		Letters:   letters,
+		Height:    h.height,
+		Comments:  strings.Join(lines[1:1+h.commentLines], "\n"),
+		HardBlank: h.hardblankRune(),
+		SmushMode: h.smushMode,
 	}, nil
 }

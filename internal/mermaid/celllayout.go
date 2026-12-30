@@ -120,6 +120,9 @@ type layered struct {
 	// laneOf[e] is the cross coordinate of the side lane edge e runs along, or
 	// -1 when the edge does not need one.
 	laneOf []int
+	// laneSide[e] is the side of the canvas a back edge's lane runs past: the
+	// side whose stubs cross the fewest boxes (see chooseBackSides).
+	laneSide []model.Side
 	// ports[e][0] and ports[e][1] are the connection point indices the edge
 	// leaves and arrives at.
 	ports [][2]int
@@ -134,18 +137,22 @@ type layered struct {
 // layoutAndBuild.
 func (p *parser) buildLayered(shapes []*model.Shape) *layered {
 	l := &layered{
-		p:       p,
-		shapes:  shapes,
-		byReal:  make(map[int]int, len(shapes)),
-		trackOf: make([]int, len(p.edges)),
-		laneOf:  make([]int, len(p.edges)),
-		ports:   make([][2]int, len(p.edges)),
+		p:        p,
+		shapes:   shapes,
+		byReal:   make(map[int]int, len(shapes)),
+		trackOf:  make([]int, len(p.edges)),
+		laneOf:   make([]int, len(p.edges)),
+		laneSide: make([]model.Side, len(p.edges)),
+		ports:    make([][2]int, len(p.edges)),
 	}
 	for i := range l.trackOf {
 		l.trackOf[i] = -1
 	}
 	for i := range l.laneOf {
 		l.laneOf[i] = -1
+	}
+	for i := range l.laneSide {
+		l.laneSide[i] = model.SideRight
 	}
 
 	// The primary axis is the one the layout flows along; the extents are
@@ -665,6 +672,7 @@ const maxInt = 1 << 30
 // measured along the cross axis) and before sizeGaps (which needs to know the
 // columns the ports sit on).
 func (l *layered) spreadPorts(shapes []*model.Shape) {
+	l.chooseBackSides()
 	exitSide, entrySide := l.p.dir.forwardSides()
 
 	// Group the edges by the side of each node they attach to, so the ports on a
@@ -673,16 +681,16 @@ func (l *layered) spreadPorts(shapes []*model.Shape) {
 	sideKey := func(n int, side model.Side) int { return n*4 + int(side) }
 
 	for ei, e := range l.p.edges {
-		back := e.from != e.to && l.nodes[l.byReal[e.from]].rank > l.nodes[l.byReal[e.to]].rank
 		fromSide, toSide := exitSide, entrySide
 		switch {
 		case e.from == e.to:
 			// A self-loop leaves and returns on adjacent sides to stay readable.
 			fromSide, toSide = model.SideRight, model.SideTop
-		case back:
-			// A back edge runs up a lane beside the diagram: out of the right of
-			// its source and back into the right of its target.
-			fromSide, toSide = model.SideRight, model.SideRight
+		case l.isBack(ei):
+			// A back edge runs up a lane beside the diagram, on whichever side
+			// its stubs cross the fewest boxes: out of that side of its source
+			// and back into the same side of its target.
+			fromSide, toSide = l.laneSide[ei], l.laneSide[ei]
 		case l.nodes[l.byReal[e.from]].rank == l.nodes[l.byReal[e.to]].rank:
 			// Two nodes of one rank: join the facing sides.
 			if l.nodes[l.byReal[e.from]].cross < l.nodes[l.byReal[e.to]].cross {
@@ -712,35 +720,123 @@ func (l *layered) spreadPorts(shapes []*model.Shape) {
 	l.assignPorts(shapes, bySide)
 }
 
+// isBack reports whether an edge runs against the layout's flow: its target
+// ranks above its source, so it has to travel back up a side lane.
+func (l *layered) isBack(ei int) bool {
+	e := l.p.edges[ei]
+	return e.from != e.to && l.nodes[l.byReal[e.from]].rank > l.nodes[l.byReal[e.to]].rank
+}
+
+// chooseBackSides decides which side of the diagram each back edge's lane runs
+// past. A back edge leaves its source and re-enters its target on the same
+// side, so the two stubs it makes at the source's and the target's rows cross
+// every box of those ranks on that side beyond the endpoints. The side that
+// crosses the fewest boxes wins; a tie keeps the right-hand lane, the side
+// mermaid's own router hangs its back edges on.
+func (l *layered) chooseBackSides() {
+	for ei := range l.p.edges {
+		if !l.isBack(ei) {
+			continue
+		}
+		src, tgt := l.nodes[l.byReal[l.p.edges[ei].from]], l.nodes[l.byReal[l.p.edges[ei].to]]
+		left, right := 0, 0
+		for _, g := range l.nodes {
+			if g.real < 0 {
+				continue
+			}
+			// Only the nodes sharing an endpoint's rank can sit between that
+			// endpoint and a lane beside the diagram.
+			var end *gnode
+			switch {
+			case g == src || g == tgt:
+				continue
+			case g.rank == src.rank:
+				end = src
+			case g.rank == tgt.rank:
+				end = tgt
+			default:
+				continue
+			}
+			if g.cross+g.w/2 < end.cross+end.w/2 {
+				left++
+			} else {
+				right++
+			}
+		}
+		if left < right {
+			l.laneSide[ei] = model.SideLeft
+		}
+	}
+}
+
 // routeEdges works out how every edge is drawn: the track row its horizontal
 // run sits on, and the side lane a back edge travels down. The ports must
 // already be assigned (spreadPorts) and the graph placed (position).
 func (l *layered) routeEdges(shapes []*model.Shape) {
 	// A side lane runs parallel to the layout's main axis, so it is placed past
 	// whichever extent the cross axis reaches: the right-hand edge of the
-	// diagram for a top-down graph, its bottom edge for a left-to-right one.
-	crossExtent, primExtent := 0, 0
+	// diagram for a top-down graph, its bottom edge for a left-to-right one —
+	// or, for a back edge chooseBackSides sent to the other side, before the
+	// cross axis's near extent instead.
+	vertical := l.p.dir.vertical()
+	crossExtent, crossMin := 0, maxInt
 	for _, s := range shapes {
-		if v := s.X + s.Width; v > crossExtent {
-			crossExtent = v
+		lo, hi := s.X, s.X+s.Width
+		if !vertical {
+			lo, hi = s.Y, s.Y+s.Height
 		}
-		if v := s.Y + s.Height; v > primExtent {
-			primExtent = v
+		if hi > crossExtent {
+			crossExtent = hi
 		}
-	}
-	laneExtent := primExtent
-	if l.p.dir.vertical() {
-		laneExtent = crossExtent
+		if lo < crossMin {
+			crossMin = lo
+		}
 	}
 
-	for ei, e := range l.p.edges {
-		back := e.from != e.to && l.nodes[l.byReal[e.from]].rank > l.nodes[l.byReal[e.to]].rank
-		if !back {
+	// Count the lanes on each side, then slide the whole drawing along the
+	// cross axis so a near lane's column stays on the canvas: lanes stack
+	// cellLaneSep apart past the near extent, which can reach below zero.
+	far, near := 0, 0
+	farOf := make([]int, len(l.p.edges))
+	nearOf := make([]int, len(l.p.edges))
+	for ei := range l.p.edges {
+		if !l.isBack(ei) {
 			continue
 		}
-		// A back edge runs up a lane beside the diagram.
-		l.laneOf[ei] = laneExtent + cellLaneSep*(1+l.lanes)
 		l.lanes++
+		if l.laneSide[ei] == model.SideLeft {
+			nearOf[ei] = near
+			near++
+			continue
+		}
+		farOf[ei] = far
+		far++
+	}
+	if shift := cellLaneSep*near - crossMin; shift > 0 {
+		for i := range shapes {
+			if vertical {
+				shapes[i].X += shift
+			} else {
+				shapes[i].Y += shift
+			}
+		}
+		for _, g := range l.nodes {
+			g.cross += shift
+		}
+		crossMin += shift
+	}
+
+	for ei := range l.p.edges {
+		if !l.isBack(ei) {
+			continue
+		}
+		// A back edge runs up a lane beside the diagram, on the side it was
+		// sent to; each lane on one side sits cellLaneSep past the last.
+		if l.laneSide[ei] == model.SideLeft {
+			l.laneOf[ei] = crossMin - cellLaneSep*(1+nearOf[ei])
+			continue
+		}
+		l.laneOf[ei] = crossExtent + cellLaneSep*(1+farOf[ei])
 	}
 
 	l.assignTracks()

@@ -178,3 +178,51 @@ func TestGroupShapesCopiesIDs(t *testing.T) {
 		t.Errorf("group members = %v, want [x y]", members)
 	}
 }
+
+// TestTranslateConnectorWaypoints checks the moved-set connector pass used by
+// the select tool's move: connectors with both endpoints moved get their
+// waypoints translated exactly once; connectors with only one endpoint moved
+// keep their waypoints (their routes re-anchor on the moved shape, which is
+// what an automatically routed connector already does); connectors touching no
+// moved shape are untouched and the document stays clean.
+func TestTranslateConnectorWaypoints(t *testing.T) {
+	d := NewDocument()
+	for _, id := range []string{"a", "b", "c"} {
+		d.AddShape(newBox(t, id))
+	}
+	both := NewConnector("a", 0, "b", 0)
+	both.Verbatim = true
+	both.Waypoints = []Point{{X: 10, Y: 10}, {X: 20, Y: 10}}
+	one := NewConnector("a", 0, "c", 0)
+	one.Verbatim = true
+	one.Waypoints = []Point{{X: 30, Y: 30}}
+	none := NewConnector("b", 0, "c", 0)
+	none.Waypoints = []Point{{X: 40, Y: 40}}
+	for _, c := range []*Connector{both, one, none} {
+		d.AddConnector(c)
+	}
+	d.Dirty = false
+
+	d.TranslateConnectorWaypoints(map[string]bool{"a": true, "b": true}, 5, -3)
+
+	if got := d.GetConnector(both.ID).Waypoints; len(got) != 2 ||
+		got[0] != (Point{X: 15, Y: 7}) || got[1] != (Point{X: 25, Y: 7}) {
+		t.Errorf("both-endpoints connector waypoints = %+v, want [(15,7) (25,7)] (translated once)", got)
+	}
+	if got := d.GetConnector(one.ID).Waypoints; len(got) != 1 || got[0] != (Point{X: 30, Y: 30}) {
+		t.Errorf("one-endpoint connector waypoints = %+v, want unchanged [(30,30)]", got)
+	}
+	if got := d.GetConnector(none.ID).Waypoints; len(got) != 1 || got[0] != (Point{X: 40, Y: 40}) {
+		t.Errorf("untouched connector waypoints = %+v, want unchanged [(40,40)]", got)
+	}
+	if !d.Dirty {
+		t.Error("TranslateConnectorWaypoints should mark the document dirty")
+	}
+
+	// A no-op translation (nothing moved) must not dirty the document.
+	d.Dirty = false
+	d.TranslateConnectorWaypoints(map[string]bool{"c": true}, 0, 0)
+	if d.Dirty {
+		t.Error("a translation that shifts nothing should not dirty the document")
+	}
+}

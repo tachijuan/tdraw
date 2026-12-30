@@ -119,8 +119,8 @@ func TestExternalFontDiscovery(t *testing.T) {
 
 // TestExternalFontRender checks that a discovered font renders through the
 // ordinary pipeline: the fixture's 'A' glyph comes out exactly as written
-// (endmarks stripped), its hardblanks come out as spaces, and its
-// code-tagged character is registered.
+// (endmarks stripped), its hardblanks are kept for the layout and printed as
+// spaces, and its code-tagged character is registered.
 func TestExternalFontRender(t *testing.T) {
 	writeFixtureFontDir(t)
 
@@ -134,11 +134,13 @@ func TestExternalFontRender(t *testing.T) {
 	if got := font.Letters['A']; len(got) != 2 || got[0] != "A1" || got[1] != "A2" {
 		t.Errorf("fixture 'A' glyph = %q, want [A1 A2]", got)
 	}
-	if got := font.Letters[' ']; len(got) != 2 || got[0] != "  " || got[1] != "  " {
-		t.Errorf("fixture space glyph = %q, want hardblanks rendered as spaces", got)
+	// Hardblanks stay in the glyph data — they are what keeps a space in the
+	// input readable as a word gap — and only printing turns them into spaces.
+	if got := font.Letters[' ']; len(got) != 2 || got[0] != "$$" || got[1] != "$$" {
+		t.Errorf("fixture space glyph = %q, want the hardblanks kept as-is", got)
 	}
-	if got := font.Letters['B']; got[0] != "B 1" {
-		t.Errorf("fixture 'B' glyph row = %q, want the hardblank replaced by a space", got[0])
+	if got := font.Letters['B']; got[0] != "B$1" {
+		t.Errorf("fixture 'B' glyph row = %q, want the hardblank kept as-is", got[0])
 	}
 	if _, ok := font.Letters[233]; !ok {
 		t.Error("fixture code-tagged character 233 was not registered")
@@ -149,6 +151,12 @@ func TestExternalFontRender(t *testing.T) {
 		t.Errorf("Render(\"A\") = %q, want [A1 A2]", out)
 	}
 
+	// Printing replaces hardblanks with spaces: a space-only banner prints no
+	// hardblank character at all.
+	if got := Render(" ", font); strings.ContainsRune(got, '$') {
+		t.Errorf("Render(\" \") = %q, want the hardblanks printed as spaces", got)
+	}
+
 	// The compressed fixture renders through the same path.
 	cfont := GetFont("testfixturec")
 	if cfont.Name != "testfixturec" {
@@ -156,6 +164,71 @@ func TestExternalFontRender(t *testing.T) {
 	}
 	if got := cfont.Letters['A']; len(got) != 2 || got[0] != "A1" {
 		t.Errorf("compressed fixture 'A' glyph = %q, want [A1 A2]", got)
+	}
+}
+
+// writeKernFixtureDir writes a tiny kerning-enabled fixture font: the header
+// declares Old_Layout 15, so the reader decodes the full smush rule set, the
+// space glyph is a lone hardblank, and the two letters are two-column art —
+// narrow enough to state the exact expected layout in the test below.
+func writeKernFixtureDir(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+
+	var codes []int
+	for c := 32; c <= 126; c++ {
+		codes = append(codes, c)
+	}
+	codes = append(codes, 196, 214, 220, 228, 246, 252, 223)
+	rows := []string{}
+	for _, code := range codes {
+		switch code {
+		case 32: // space: a lone hardblank, the way real fonts encode it
+			rows = append(rows, "$@", "$@@")
+		case 65: // 'A'
+			rows = append(rows, "A1@", "A2@")
+		case 66: // 'B'
+			rows = append(rows, "B1@", "B2@")
+		default:
+			rows = append(rows, fmt.Sprintf("%c1@", code), fmt.Sprintf("%c2@", code))
+		}
+	}
+	flf := "flf2a$ 2 2 12 15 0\n" + strings.Join(rows, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "testkern.flf"), []byte(flf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("FIGLET_FONTDIR", dir)
+	ResetExternalFonts()
+	t.Cleanup(ResetExternalFonts)
+}
+
+// TestExternalFontKerning checks the spacing on a synthetic kerning font: the
+// letters abut with no padding — the regression this pins is the old layout,
+// which charged every character a uniform cell plus a separator and left the
+// banner with a wide gap around every narrow letter — and the hardblank space
+// keeps a one-column word gap that smushing cannot eat.
+func TestExternalFontKerning(t *testing.T) {
+	writeKernFixtureDir(t)
+
+	font := GetFont("testkern")
+	if font.Name != "testkern" {
+		t.Fatalf("GetFont returned %q, want the fixture", font.Name)
+	}
+	if font.HardBlank != '$' {
+		t.Errorf("fixture hardblank = %q, want $", string(font.HardBlank))
+	}
+	if font.SmushMode&smSmush == 0 {
+		t.Errorf("fixture smushmode = %d, want the decoded Old_Layout 15 rules", font.SmushMode)
+	}
+	if got := Render("AB", font); got != "A1B1\nA2B2" {
+		t.Errorf("Render(\"AB\") = %q, want the letters abutted with no padding", got)
+	}
+	if got := Render("A B", font); got != "A1 B1\nA2 B2" {
+		t.Errorf("Render(\"A B\") = %q, want the hardblank space as one blank column", got)
+	}
+	if w := font.Width("A B"); w != 5 {
+		t.Errorf("Width(\"A B\") = %d, want 5 (two letters and the space column)", w)
 	}
 }
 

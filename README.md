@@ -34,6 +34,33 @@ A terminal-based ASCII drawing application inspired by [Monodraw](https://monodr
   re-attach, drag the line to re-route through a corner (waypoints marked
   `+`, persisted in saved files)
 
+### Connector labels
+
+Connectors can carry an inline label — text that renders on the connector
+route itself (the way mermaid-ascii labels its edges). Labels are edited in
+the connector panel of the object inspector:
+
+1. **Draw the connector** with the connector tool (`c`): drag between two
+   connection points (the dots on a shape edge).
+2. **Select the line**: switch to the select tool (`v` is already active
+   after a drag ends) and click the connector's route. The selected line is
+   redrawn in the selection colour with `o` markers at its endpoints.
+3. **Open the connector panel**: press `s`. A panel opens beside the line
+   listing its line style, arrow heads, router and **label** (row 4), plus a
+   delete row.
+4. **Type the label**: move to the label row (↓) and press Enter. The row
+   becomes an inline text field with a block caret; type the label (arrows
+   move the caret, backspace deletes). Enter or Esc applies it — Esc
+   confirms the edit rather than cancelling, so the panel stays open and the
+   label renders on the route immediately.
+5. **Edit or clear later**: select the line again, press `s`, re-enter the
+   label row; an empty buffer applies as no label. Every applied label is a
+   single undo step (`Ctrl+Z` walks it back).
+
+Labels persist in `.tdraw` saves and in exports. A single-line label sits
+inline on the longest straight run of the route; a label that cannot fit
+there stacks above the middle of the route instead.
+
 ### Connection points
 Connectors attach to per-shape connection points, drawn as grabbable dots
 while the connector tool is active. There are four ways to create them:

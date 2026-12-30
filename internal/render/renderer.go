@@ -38,6 +38,11 @@ func (r *Renderer) RenderShape(buf *CellBuffer, shape *model.Shape, selected boo
 	if r == nil || buf == nil || shape == nil || shape.Hidden {
 		return
 	}
+	// A figlet banner is created sized exactly to its art, and its border can
+	// be turned on from the inspector without anything resizing it: grow the
+	// shape first so the border lands around the art instead of over it (see
+	// fitBannerForBorder in shapes.go).
+	fitBannerForBorder(shape)
 	if shape.Shadow {
 		r.renderShadow(buf, shape)
 	}
@@ -47,6 +52,10 @@ func (r *Renderer) RenderShape(buf *CellBuffer, shape *model.Shape, selected boo
 // RenderDocument draws every visible shape of a document in Z order. Every
 // shape whose ID appears in selectedIDs is drawn as selected, so a
 // multi-selection highlights all of its members, not just one.
+//
+// Drop shadows are drawn in a pass of their own before any shape body, so they
+// composite under every shape; RenderConnectors is then meant to run after
+// this, keeping connectors on top of everything.
 func (r *Renderer) RenderDocument(buf *CellBuffer, doc *model.Document, selectedIDs []string) {
 	if r == nil || buf == nil || doc == nil {
 		return
@@ -57,9 +66,23 @@ func (r *Renderer) RenderDocument(buf *CellBuffer, doc *model.Document, selected
 			selected[id] = true
 		}
 	}
-	for _, i := range drawOrder(doc) {
+	order := drawOrder(doc)
+	// Grow any figlet banner whose border needs room around its art before
+	// anything is drawn, the shadow pass included (see fitBannerForBorder in
+	// shapes.go).
+	for _, i := range order {
+		fitBannerForBorder(&doc.Shapes[i])
+	}
+	// Shadows form their own pass before any body is drawn, so every shadow
+	// composites under every shape (and, since RenderConnectors runs after
+	// this, under every connector too).
+	r.RenderShadows(buf, doc)
+	for _, i := range order {
 		s := &doc.Shapes[i]
-		r.RenderShape(buf, s, selected[s.ID])
+		if s.Hidden {
+			continue
+		}
+		r.renderBody(buf, s, selected[s.ID])
 	}
 }
 
@@ -113,29 +136,6 @@ func (r *Renderer) RenderSelectionBox(buf *CellBuffer, shape *model.Shape) {
 	for y := y0 - 1; y <= y0+h; y++ {
 		buf.Set(x0-1, y, Cell{Rune: '·', FGColor: ColorSelectionHandle})
 		buf.Set(x0+w, y, Cell{Rune: '·', FGColor: ColorSelectionHandle})
-	}
-}
-
-// renderShadow blits a dimmed copy of the shape offset by (1,1), but only onto
-// cells that are currently empty so earlier drawing is never clobbered.
-func (r *Renderer) renderShadow(buf *CellBuffer, shape *model.Shape) {
-	w, h := shape.Width, shape.Height
-	if w <= 0 || h <= 0 {
-		return
-	}
-	tmp := NewCellBuffer(w, h)
-	r.renderBody(tmp, shape, false)
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			c, _ := tmp.Get(x, y)
-			if c.Blank() {
-				continue
-			}
-			tx, ty := shape.X+1+x, shape.Y+1+y
-			if buf.IsBlank(tx, ty) {
-				buf.Set(tx, ty, Cell{Rune: c.Rune, FGColor: ColorShadow})
-			}
-		}
 	}
 }
 

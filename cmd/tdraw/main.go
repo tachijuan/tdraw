@@ -366,7 +366,8 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// 's' opens the Monodraw-style object inspector for the selected shape —
+	// 's' opens the Monodraw-style object inspector for the selected object —
+	// a shape opens the shape panel, a selected connector the connector panel —
 	// but only while the select tool is active with a selection, so the
 	// connector tool keeps its own 's' (router cycle) and an empty selection
 	// does nothing. The inspector is closed by re-pressing 's' or Esc from
@@ -375,6 +376,13 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if active := m.tm.Active(); active != nil && active.Key() == m.sel.Key() {
 			if sel := m.sel.Selected(m.doc); sel != nil {
 				m.openInspector(sel.ID)
+				m.err = ""
+				return m, nil
+			}
+			// Selecting a line clears the shape selection and vice versa, so this
+			// is the connector half of the same key.
+			if conn := m.sel.GetConnector(m.doc); conn != nil {
+				m.openConnInspector(conn.ID)
 				m.err = ""
 				return m, nil
 			}
@@ -1128,9 +1136,12 @@ func (m *appModel) View() string {
 		canvasOut = overlayBlock(canvasOut, modal, cw)
 	}
 
-	// The object inspector floats over the canvas like the other dialogs.
+	// The object inspector floats over the canvas like the other dialogs, but at
+	// its own position rather than centred: it opens beside the object it edits
+	// so it never covers it, and move mode slides it from there.
 	if insp := m.inspectorBlock(); insp != "" {
-		canvasOut = overlayBlock(canvasOut, insp, cw)
+		x, y := m.inspectorPosition(insp)
+		canvasOut = overlayBlockAt(canvasOut, insp, x, y, cw)
 	}
 
 	var sb strings.Builder
@@ -1149,15 +1160,10 @@ func (m *appModel) View() string {
 // display-column boundaries so their ANSI styling survives. When the block is
 // taller than the canvas it is pinned to the top and clipped.
 func overlayBlock(base, block string, canvasW int) string {
-	baseLines := strings.Split(base, "\n")
 	blockLines := strings.Split(block, "\n")
+	baseLines := strings.Split(base, "\n")
+	blockW := overlayBlockWidth(blockLines)
 
-	blockW := 0
-	for _, l := range blockLines {
-		if w := lipgloss.Width(l); w > blockW {
-			blockW = w
-		}
-	}
 	startX := (canvasW - blockW) / 2
 	if startX < 0 {
 		startX = 0
@@ -1167,13 +1173,43 @@ func overlayBlock(base, block string, canvasW int) string {
 	if len(blockLines) <= len(baseLines) {
 		topY = (len(baseLines) - len(blockLines)) / 2
 	}
+	return overlayBlockAt(base, block, startX, topY, canvasW)
+}
+
+// overlayBlockWidth is the display width of a block: that of its widest row.
+func overlayBlockWidth(blockLines []string) int {
+	blockW := 0
+	for _, l := range blockLines {
+		if w := lipgloss.Width(l); w > blockW {
+			blockW = w
+		}
+	}
+	return blockW
+}
+
+// overlayBlockAt draws block over base with its top-left corner at canvas
+// column x and row y. It is the positioning primitive the object inspector
+// composites with: the dialog has to sit beside the object it edits rather than
+// over it, so its place is chosen instead of centred. Rows and columns above or
+// left of the canvas are clipped, and a block taller than the canvas is cut off
+// at the bottom, exactly as overlayBlock does.
+func overlayBlockAt(base, block string, x, y, canvasW int) string {
+	baseLines := strings.Split(base, "\n")
+	blockLines := strings.Split(block, "\n")
+	blockW := overlayBlockWidth(blockLines)
+	if x < 0 {
+		x = 0
+	}
 
 	for bi, bl := range blockLines {
-		y := topY + bi
-		if y >= len(baseLines) {
-			break // overlay taller than the canvas: clip it
+		row := y + bi
+		if row < 0 {
+			continue // above the canvas
 		}
-		baseLines[y] = spliceLine(baseLines[y], startX, blockW, bl)
+		if row >= len(baseLines) {
+			break // taller than the canvas: clip it
+		}
+		baseLines[row] = spliceLine(baseLines[row], x, blockW, bl)
 	}
 	return strings.Join(baseLines, "\n")
 }
@@ -1896,6 +1932,12 @@ func (m *appModel) statusBar(cw int) string {
 	}
 	if m.insp != nil {
 		hint = "inspector: up/down row, left/right adjust, enter pick font, esc close"
+		if m.insp.connID != "" {
+			hint = "inspector: up/down row, left/right adjust, enter edit label/delete, esc close"
+		}
+		if m.insp.moving {
+			hint = "inspector: move mode — arrows slide the panel, m resumes editing"
+		}
 	}
 	mode := "ext"
 	if model.ASCIIOnly() {
@@ -1925,7 +1967,7 @@ func (m *appModel) statusBar(cw int) string {
 
 // version is the current release. It is shown by --version and by the help
 // overlay (which reads it from the app model).
-const version = "0.3.3"
+const version = "0.3.4"
 
 // usageText is the usage message printed for --help and for a bad command line.
 const usageText = `tdraw ` + version + ` - ASCII drawing TUI

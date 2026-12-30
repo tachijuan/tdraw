@@ -913,9 +913,24 @@ func (t *SelectTool) nudgeSelected(doc *model.Document, dx, dy int) {
 // iterating the raw selection would move grouped shapes twice — once per
 // selected member of the same group. Each group is therefore moved only
 // through its first selected member; ungrouped shapes move individually.
+//
+// After the shapes move, every connector whose two endpoints both moved has
+// its waypoints translated by the same delta (see
+// Document.TranslateConnectorWaypoints). Verbatim (mermaid-imported)
+// connectors are routed through their absolute waypoints as-is, so without
+// this their routes — and the labels placed along them — shear away from the
+// shapes they link the moment the selection is dragged.
 func (t *SelectTool) moveSelection(doc *model.Document, dx, dy int) {
 	if doc == nil {
 		return
+	}
+	// Record where every shape starts so the connector pass knows which shapes
+	// ACTUALLY moved: MoveShape skips locked shapes and drags unselected group
+	// members along with a selected one, and only real movement counts.
+	type pos struct{ x, y int }
+	before := make(map[string]pos, len(doc.Shapes))
+	for _, s := range doc.Shapes {
+		before[s.ID] = pos{s.X, s.Y}
 	}
 	movedGroups := make(map[string]bool)
 	for _, id := range t.selectedIDs {
@@ -931,6 +946,13 @@ func (t *SelectTool) moveSelection(doc *model.Document, dx, dy int) {
 		}
 		doc.MoveShape(id, dx, dy)
 	}
+	moved := make(map[string]bool, len(doc.Shapes))
+	for _, s := range doc.Shapes {
+		if p, ok := before[s.ID]; ok && (p.x != s.X || p.y != s.Y) {
+			moved[s.ID] = true
+		}
+	}
+	doc.TranslateConnectorWaypoints(moved, dx, dy)
 }
 
 func (t *SelectTool) deleteSelected() {

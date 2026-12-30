@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/juan/tdraw/internal/model"
+	"github.com/mattn/go-runewidth"
 )
 
 // renderAdvancedShape draws the non-rectangular outlines inside the shape's
@@ -389,4 +390,37 @@ func renderParallelogramOutline(x0, y0, w, h int, horiz rune, put func(int, int,
 		put(x0+shift, y, '/')
 		put(x0+w-1+shift, y, '/')
 	}
+}
+
+// fitBannerForBorder grows a FIGlet banner shape so its border fits around the
+// art instead of over it.
+//
+// A banner shape is created sized exactly to its art — the figlet tool sets
+// Width and Height to the banner's widest row and row count — and the border
+// can then be turned on from the inspector without anything resizing the
+// shape. Left as it is, the border's perimeter paints over the art's outermost
+// cells and the interior shrinks by the border thickness, clipping the banner:
+// the border overwrites the figlet text. Growing the shape to art + border
+// thickness on each side before the body is drawn puts the border outside the
+// art, with the interior exactly the size of the banner.
+//
+// It only grows: a banner the user has manually enlarged keeps its size, and
+// turning the border back off leaves the extra margin rather than shrinking
+// the shape back under the art.
+func fitBannerForBorder(shape *model.Shape) {
+	if shape.Source == "" || shape.BorderStyle == model.BorderNone {
+		return
+	}
+	thickness := shape.BorderStyle.BorderThickness()
+	artW := 0
+	for _, line := range shape.Content {
+		if n := runewidth.StringWidth(line); n > artW {
+			artW = n
+		}
+	}
+	wantW, wantH := artW+2*thickness, len(shape.Content)+2*thickness
+	if shape.Width >= wantW && shape.Height >= wantH {
+		return
+	}
+	shape.ResizeTo(max(shape.Width, wantW), max(shape.Height, wantH))
 }

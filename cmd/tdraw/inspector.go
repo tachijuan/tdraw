@@ -11,21 +11,45 @@ import (
 	"github.com/juan/tdraw/internal/model"
 )
 
-// The object inspector is a Monodraw-style modal for the selected shape: it
-// edits the shape's fill character, border style, colours, shadow and text
+// The object inspector is a Monodraw-style modal for the selected object: for
+// a shape it edits the fill character, border style, colours, shadow and text
 // alignment, manages how many connection points each side carries (renumbering
 // the connectors that referenced removed points), and — for FIGlet banners —
-// picks the banner font and regenerates the art.
+// picks the banner font and regenerates the art. For a connector it edits the
+// line style, the arrow heads on each end, the router and the label, and
+// deletes the line.
 //
-// It opens with "s" while the select tool holds a selection, applies every
-// edit live (each keypress is one undo step, like the select tool's own
-// key-driven actions), and closes with Esc.
+// It opens with "s" while the select tool holds a selection — a shape opens the
+// shape panel, a selected connector the connector panel — applies every edit
+// live (each keypress is one undo step, like the select tool's own key-driven
+// actions), and closes with Esc.
+//
+// The panel is composited at an explicit position rather than centred, so it
+// never covers the object being edited: it opens beside the object and "m"
+// puts it in move mode, where the arrow keys slide it around the canvas.
 
-// inspectorState is the open object inspector: which shape it edits and which
-// property row the cursor sits on.
+// inspectorState is the open object inspector: the object it edits (exactly one
+// of shapeID and connID), which property row the cursor sits on, and where the
+// modal is drawn.
 type inspectorState struct {
-	shapeID string
+	shapeID string // the shape being edited, when the panel edits a shape
+	connID  string // the connector being edited, when it edits a connector
 	row     int
+
+	// x and y are the canvas-relative coordinates the modal is composited at.
+	// placeInspector picks them when the panel opens so it does not cover the
+	// object being edited, and move mode then slides them around. They are only
+	// meaningful while the panel is open and are picked afresh on every open.
+	x, y int
+	// moving is true while the arrow keys slide the panel instead of adjusting
+	// the row under the cursor; "m" toggles it.
+	moving bool
+
+	// labelEdit is true while the connector's label is being typed: labelBuf
+	// holds it as runes and labelCaret the insertion point in it.
+	labelEdit  bool
+	labelBuf   []rune
+	labelCaret int
 }
 
 // inspectorFillChars is the fill-character cycle: light to dense, wrapping at
@@ -84,6 +108,15 @@ const (
 	inspRowAlign
 	inspRowPoints // the four per-side connection-point counts
 	inspRowFont   // one row per available FIGlet font (banners only)
+
+	// The connector panel's rows: the line style, the arrow head on each end,
+	// the router, the label (typed inline) and the connector's own removal.
+	inspRowStyle
+	inspRowArrowStart
+	inspRowArrowEnd
+	inspRowRouter
+	inspRowLabel
+	inspRowDelete
 )
 
 // inspectorRow is one editable line of the inspector.
@@ -98,6 +131,16 @@ type inspectorRow struct {
 // openInspector opens the object inspector for the shape with the given ID.
 func (m *appModel) openInspector(id string) {
 	m.insp = &inspectorState{shapeID: id}
+	m.placeInspector()
+	m.err = ""
+}
+
+// openConnInspector opens the connector panel for the connector with the given
+// ID: the same modal, editing a line's style, arrows, router and label instead
+// of a shape's fill and border.
+func (m *appModel) openConnInspector(id string) {
+	m.insp = &inspectorState{connID: id}
+	m.placeInspector()
 	m.err = ""
 }
 
@@ -108,12 +151,171 @@ func (m *appModel) closeInspector() {
 }
 
 // inspectorShape returns the shape the inspector edits, or nil when it is
-// closed or its shape no longer exists.
+// closed, edits a connector, or its shape no longer exists.
 func (m *appModel) inspectorShape() *model.Shape {
 	if m.insp == nil {
 		return nil
 	}
 	return m.doc.GetShape(m.insp.shapeID)
+}
+
+// inspectorConnector returns the connector the panel edits, or nil when the
+// panel is closed, edits a shape, or the connector is gone.
+func (m *appModel) inspectorConnector() *model.Connector {
+	if m.insp == nil || m.insp.connID == "" {
+		return nil
+	}
+	return m.doc.GetConnector(m.insp.connID)
+}
+
+// inspectorRowsFor returns the property rows of whatever the open panel edits,
+// or nil when it is closed or its object went away.
+func (m *appModel) inspectorRowsFor() []inspectorRow {
+	if m.insp == nil {
+		return nil
+	}
+	if m.insp.connID != "" {
+		if c := m.inspectorConnector(); c != nil {
+			return m.inspectorConnRows(c)
+		}
+		return nil
+	}
+	if s := m.inspectorShape(); s != nil {
+		return m.inspectorRows(s)
+	}
+	return nil
+}
+
+// inspectorConnRows builds the connector panel's row list: the line style, the
+// arrow head on each end, the router, the label and the connector's removal.
+// Every connector carries a router — orthogonal is its zero value — so the
+// router row is always offered.
+func (m *appModel) inspectorConnRows(c *model.Connector) []inspectorRow {
+	value := fmt.Sprintf("%q", c.Label)
+	if m.insp.labelEdit {
+		value = inspectorLabelValue(m.insp.labelBuf, m.insp.labelCaret)
+	}
+	return []inspectorRow{
+		{kind: inspRowStyle, label: "line style", value: c.Style.String()},
+		{kind: inspRowArrowStart, label: "arrow start", value: onOff(c.ArrowStart)},
+		{kind: inspRowArrowEnd, label: "arrow end", value: onOff(c.ArrowEnd)},
+		{kind: inspRowRouter, label: "router", value: c.Router.String()},
+		{kind: inspRowLabel, label: "label", value: value},
+		{kind: inspRowDelete, label: "delete", value: "enter removes it"},
+	}
+}
+
+// inspectorGap is the blank margin the panel keeps around the object it edits
+// when it picks its opening position.
+const inspectorGap = 2
+
+// placeInspector positions the open panel so it does not cover the object being
+// edited, and clamps the result into the canvas.
+func (m *appModel) placeInspector() {
+	if m.insp == nil {
+		return
+	}
+	bw, bh := inspectorBlockSize(m.inspectorBlock())
+	ox, oy, ow, oh := m.inspectorObjectBox()
+	cw, ch := m.canvasSize()
+	m.insp.x, m.insp.y = inspectorPlace(bw, bh, cw, ch, ox, oy, ow, oh)
+}
+
+// inspectorPlace picks the top-left canvas coordinates of a panel bw×bh cells
+// big that avoids the object box (ox,oy,ow,oh): beside it — right when there is
+// room, then left, below and above — and centred when the canvas is too small
+// for any of those. The choice is deterministic (the first candidate that fits
+// the canvas wins) so the same drawing always opens the same way, and the
+// result is always clamped inside the canvas.
+func inspectorPlace(bw, bh, cw, ch, ox, oy, ow, oh int) (int, int) {
+	for _, c := range [][2]int{
+		{ox + ow + inspectorGap, oy},   // right of the object
+		{ox - inspectorGap - bw, oy},   // left of it
+		{ox, oy + oh + inspectorGap},   // below it
+		{ox, oy - inspectorGap - bh},   // above it
+		{(cw - bw) / 2, (ch - bh) / 2}, // nothing fits: centre it
+	} {
+		if c[0] >= 0 && c[1] >= 0 && c[0]+bw <= cw && c[1]+bh <= ch {
+			return c[0], c[1]
+		}
+	}
+	return max(0, min((cw-bw)/2, cw-bw)), max(0, min((ch-bh)/2, ch-bh))
+}
+
+// inspectorBlockSize returns the display size of a panel block: the width of
+// its widest row and its row count.
+func inspectorBlockSize(block string) (w, h int) {
+	for _, l := range strings.Split(block, "\n") {
+		if n := lipgloss.Width(l); n > w {
+			w = n
+		}
+		h++
+	}
+	return
+}
+
+// inspectorObjectBox returns the screen-space bounding box of the object the
+// open panel edits — the shape's frame, or for a connector the box its
+// endpoints and waypoints span — so the panel can be placed beside it.
+func (m *appModel) inspectorObjectBox() (x, y, w, h int) {
+	vx, vy := m.cv.ViewportX, m.cv.ViewportY
+	if s := m.inspectorShape(); s != nil {
+		return s.X - vx, s.Y - vy, s.Width, s.Height
+	}
+	c := m.inspectorConnector()
+	if c == nil {
+		return 0, 0, 1, 1
+	}
+	first := true
+	minX, minY, maxX, maxY := 0, 0, 0, 0
+	add := func(px, py int) {
+		if first {
+			minX, minY, maxX, maxY = px, py, px, py
+			first = false
+			return
+		}
+		minX, minY, maxX, maxY = min(minX, px), min(minY, py), max(maxX, px), max(maxY, py)
+	}
+	for _, ep := range []struct {
+		shape string
+		point int
+	}{{c.FromShape, c.FromPoint}, {c.ToShape, c.ToPoint}} {
+		if s := m.doc.GetShape(ep.shape); s != nil {
+			px, py := s.ConnectionPointWorldPos(ep.point)
+			add(px-vx, py-vy)
+		}
+	}
+	for _, wp := range c.Waypoints {
+		add(wp.X-vx, wp.Y-vy)
+	}
+	if first {
+		return 0, 0, 1, 1
+	}
+	return minX, minY, max(maxX-minX, 1), max(maxY-minY, 1)
+}
+
+// nudgeInspector slides the panel by (dx, dy) canvas cells, clamped into the
+// canvas so move mode cannot lose it off screen.
+func (m *appModel) nudgeInspector(dx, dy int) {
+	if m.insp == nil {
+		return
+	}
+	cw, ch := m.canvasSize()
+	bw, bh := inspectorBlockSize(m.inspectorBlock())
+	m.insp.x = max(0, min(m.insp.x+dx, cw-bw))
+	m.insp.y = max(0, min(m.insp.y+dy, ch-bh))
+}
+
+// inspectorPosition clamps the panel's stored position into the current canvas
+// and returns it for compositing: a resize (or a smaller terminal) must not
+// leave the dialog hanging off the edge.
+func (m *appModel) inspectorPosition(block string) (int, int) {
+	if m.insp == nil {
+		return 0, 0
+	}
+	cw, ch := m.canvasSize()
+	bw, bh := inspectorBlockSize(block)
+	return max(0, min(m.insp.x, cw-bw)), max(0, min(m.insp.y, ch-bh))
 }
 
 // inspectorRows builds the inspector's row list for a shape: the six property
@@ -169,11 +371,20 @@ func onOff(b bool) string {
 // handleInspectorKey processes keys while the object inspector is open. It is
 // modal: every key belongs to it. Up/Down (and Tab) move the cursor,
 // PageUp/PageDown move it a page of font rows at a time, Left/Right adjust the
-// row under it, Enter applies the font under it, and Esc closes. Undo and redo
+// row under it, Enter applies the row (picking a font, typing a connector's
+// label, deleting the connector), "m" puts the panel in move mode where the
+// arrow keys slide it around the canvas instead, and Esc closes. Undo and redo
 // pass through to the history so the inspector's own edits can be walked back
 // without closing it.
 func (m *appModel) handleInspectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+
+	// Typing a connector's label owns every key until it is applied: the keys
+	// below would otherwise move the cursor off the row being edited.
+	if m.insp.labelEdit {
+		return m.handleInspectorLabelKey(msg)
+	}
+
 	switch key {
 	case "ctrl+z":
 		m.closeInspector()
@@ -193,27 +404,45 @@ func (m *appModel) handleInspectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	s := m.inspectorShape()
-	if s == nil {
-		// The edited shape went away (undo, delete): close quietly.
+	// The edited object went away (undo, delete): close quietly.
+	if m.inspectorRowsFor() == nil {
 		m.closeInspector()
 		m.err = ""
 		return m, nil
 	}
-	rows := m.inspectorRows(s)
+	s := m.inspectorShape()
+	rows := m.inspectorRowsFor()
+	if m.insp.row >= len(rows) {
+		m.insp.row = len(rows) - 1
+	}
 
 	switch key {
 	case "esc", "escape", "s":
 		m.closeInspector()
 		m.err = ""
 		return m, nil
+	case "m":
+		// Move mode: the arrow keys slide the panel around the canvas instead of
+		// adjusting the row under the cursor. The position is kept while the
+		// panel stays open and picked afresh on the next open.
+		m.insp.moving = !m.insp.moving
+		if m.insp.moving {
+			m.err = "Inspector: move mode — arrows move the panel, m resumes editing"
+		} else {
+			m.err = ""
+		}
+		return m, nil
 	case "up":
-		if m.insp.row > 0 {
+		if m.insp.moving {
+			m.nudgeInspector(0, -1)
+		} else if m.insp.row > 0 {
 			m.insp.row--
 		}
 		return m, nil
 	case "down", "tab":
-		if m.insp.row < len(rows)-1 {
+		if m.insp.moving && key == "down" {
+			m.nudgeInspector(0, 1)
+		} else if m.insp.row < len(rows)-1 {
 			m.insp.row++
 		}
 		return m, nil
@@ -224,30 +453,192 @@ func (m *appModel) handleInspectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "pgdown":
 		_, canvasH := m.canvasSize()
+		if m.insp.moving {
+			m.nudgeInspector(0, inspectorFontPage(canvasH))
+			return m, nil
+		}
 		m.insp.row = min(m.insp.row+inspectorFontPage(canvasH), len(rows)-1)
 		return m, nil
 	case "pgup":
 		_, canvasH := m.canvasSize()
+		if m.insp.moving {
+			m.nudgeInspector(0, -inspectorFontPage(canvasH))
+			return m, nil
+		}
 		m.insp.row = max(m.insp.row-inspectorFontPage(canvasH), 0)
 		return m, nil
 	case "left":
-		m.inspectorAdjust(rows[m.insp.row], -1)
+		if m.insp.moving {
+			m.nudgeInspector(-1, 0)
+		} else {
+			m.inspectorAdjust(rows[m.insp.row], -1)
+		}
 		return m, nil
 	case "right":
-		m.inspectorAdjust(rows[m.insp.row], 1)
+		if m.insp.moving {
+			m.nudgeInspector(1, 0)
+		} else {
+			m.inspectorAdjust(rows[m.insp.row], 1)
+		}
 		return m, nil
 	case "enter":
-		if r := rows[m.insp.row]; r.kind == inspRowFont {
+		if m.insp.moving {
+			// Enter leaves move mode; the row under the cursor is untouched.
+			m.insp.moving = false
+			return m, nil
+		}
+		r := rows[m.insp.row]
+		switch r.kind {
+		case inspRowFont:
 			m.applyFigletFont(s, r.font)
+		case inspRowLabel:
+			m.beginInspectorLabelEdit()
+		case inspRowDelete:
+			m.deleteInspectedConnector()
 		}
 		return m, nil
 	}
 	return m, nil
 }
 
+// beginInspectorLabelEdit starts typing the inspected connector's label: the
+// label becomes an editable buffer with the caret at its end.
+func (m *appModel) beginInspectorLabelEdit() {
+	c := m.inspectorConnector()
+	if c == nil {
+		return
+	}
+	m.insp.labelEdit = true
+	m.insp.labelBuf = []rune(c.Label)
+	m.insp.labelCaret = len(m.insp.labelBuf)
+	m.err = "Label: type, backspace deletes, enter or esc applies"
+}
+
+// handleInspectorLabelKey processes keys while the connector's label is being
+// typed. Printable keys insert at the caret, the arrows move it, backspace and
+// delete remove characters, and Enter or Esc applies the label — Esc confirms
+// the edit here rather than closing the panel, so a label can be corrected
+// without dismissing the dialog.
+func (m *appModel) handleInspectorLabelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "enter", "esc", "escape":
+		m.commitInspectorLabel()
+		return m, nil
+	case "left":
+		m.insp.labelCaret = clampCaret(m.insp.labelCaret-1, len(m.insp.labelBuf))
+		return m, nil
+	case "right":
+		m.insp.labelCaret = clampCaret(m.insp.labelCaret+1, len(m.insp.labelBuf))
+		return m, nil
+	case "home", "ctrl+a":
+		m.insp.labelCaret = 0
+		return m, nil
+	case "end":
+		m.insp.labelCaret = len(m.insp.labelBuf)
+		return m, nil
+	case "backspace", "ctrl+h":
+		if at := clampCaret(m.insp.labelCaret, len(m.insp.labelBuf)); at > 0 {
+			m.insp.labelBuf = append(m.insp.labelBuf[:at-1], m.insp.labelBuf[at:]...)
+			m.insp.labelCaret = at - 1
+		}
+		return m, nil
+	case "delete", "ctrl+d":
+		if at := clampCaret(m.insp.labelCaret, len(m.insp.labelBuf)); at < len(m.insp.labelBuf) {
+			m.insp.labelBuf = append(m.insp.labelBuf[:at], m.insp.labelBuf[at+1:]...)
+		}
+		return m, nil
+	case "ctrl+z":
+		m.commitInspectorLabel()
+		m.closeInspector()
+		if m.history.Undo(m.doc) {
+			m.err = "Undo"
+		} else {
+			m.err = "Nothing to undo"
+		}
+		return m, nil
+	case "ctrl+y":
+		m.commitInspectorLabel()
+		m.closeInspector()
+		if m.history.Redo(m.doc) {
+			m.err = "Redo"
+		} else {
+			m.err = "Nothing to redo"
+		}
+		return m, nil
+	default:
+		// Anything else that carries text types at the caret.
+		if runes := typedRunes(msg); runes != nil {
+			at := clampCaret(m.insp.labelCaret, len(m.insp.labelBuf))
+			buf := make([]rune, 0, len(m.insp.labelBuf)+len(runes))
+			buf = append(buf, m.insp.labelBuf[:at]...)
+			buf = append(buf, runes...)
+			buf = append(buf, m.insp.labelBuf[at:]...)
+			m.insp.labelBuf = buf
+			m.insp.labelCaret = at + len(runes)
+		}
+	}
+	return m, nil
+}
+
+// commitInspectorLabel writes the typed label back to the connector as one undo
+// step and leaves label-editing mode.
+func (m *appModel) commitInspectorLabel() {
+	if m.insp == nil || !m.insp.labelEdit {
+		return
+	}
+	text := string(m.insp.labelBuf)
+	m.insp.labelEdit = false
+	m.insp.labelBuf, m.insp.labelCaret = nil, 0
+	c := m.inspectorConnector()
+	if c == nil || c.Label == text {
+		return
+	}
+	m.beginTransaction()
+	c.Label = text
+	m.commitTransaction()
+	m.err = fmt.Sprintf("label: %q", text)
+}
+
+// deleteInspectedConnector removes the inspected connector as one undo step and
+// closes the panel: there is nothing left to inspect.
+func (m *appModel) deleteInspectedConnector() {
+	if m.insp == nil || m.insp.connID == "" {
+		return
+	}
+	id := m.insp.connID
+	m.closeInspector()
+	m.beginTransaction()
+	defer m.commitTransaction()
+
+	m.doc.RemoveConnector(id)
+	// Drop the select tool's own reference to it, so the status bar stops
+	// reporting a connector that is no longer in the document.
+	m.sel.SetSelectedConnector("")
+	m.err = "Connector deleted"
+}
+
+// inspectorLabelValue renders a label being typed: the text with a block caret
+// at the insertion point, windowed so the caret always stays inside the row.
+func inspectorLabelValue(buf []rune, caret int) string {
+	caret = clampCaret(caret, len(buf))
+	// The row gives its value the interior width less the marker, the label
+	// column and the caret's own column.
+	room := modalInnerWidth - 3 - 16
+	start := caretWindow(buf, caret, room-1)
+	head := string(buf[start:caret])
+	tail := truncateRunes(buf[caret:], room-1-lipgloss.Width(head))
+	return modalBodySty.Render(head) + modalCursorSty.Render(modalCursorGlyph) + modalBodySty.Render(string(tail))
+}
+
 // inspectorAdjust applies dir (+1/-1) to the property row r, as one undo step,
-// and reports what changed on the status line.
+// and reports what changed on the status line. It dispatches to the connector
+// panel's rows when the open panel edits a connector.
 func (m *appModel) inspectorAdjust(r inspectorRow, dir int) {
+	if m.insp != nil && m.insp.connID != "" {
+		m.inspectorConnAdjust(r, dir)
+		return
+	}
 	s := m.inspectorShape()
 	if s == nil {
 		return
@@ -295,6 +686,58 @@ func (m *appModel) inspectorAdjust(r inspectorRow, dir int) {
 		m.applyFigletFont(s, r.font)
 	}
 	m.doc.Dirty = true
+}
+
+// inspectorConnAdjust applies dir (+1/-1) to a connector property row, as one
+// undo step, and reports what changed on the status line.
+func (m *appModel) inspectorConnAdjust(r inspectorRow, dir int) {
+	c := m.inspectorConnector()
+	if c == nil {
+		return
+	}
+	m.beginTransaction()
+	defer m.commitTransaction()
+
+	switch r.kind {
+	case inspRowStyle:
+		c.Style = nextInspectorConnStyle(c.Style, dir)
+		m.err = fmt.Sprintf("line style: %s", c.Style)
+	case inspRowArrowStart, inspRowArrowEnd:
+		name, cur := "start", c.ArrowStart
+		if r.kind == inspRowArrowEnd {
+			name, cur = "end", c.ArrowEnd
+		}
+		if r.kind == inspRowArrowStart {
+			c.ArrowStart = !cur
+		} else {
+			c.ArrowEnd = !cur
+		}
+		m.err = fmt.Sprintf("arrow %s: %s", name, onOff(!cur))
+	case inspRowRouter:
+		if c.Router == model.RouterStaircase {
+			c.Router = model.RouterOrthogonal
+		} else {
+			c.Router = model.RouterStaircase
+		}
+		m.err = fmt.Sprintf("router: %s", c.Router)
+	}
+	m.doc.Dirty = true
+}
+
+// nextInspectorConnStyle steps a connector's line style through solid, dashed
+// and dotted in the given direction, wrapping at both ends.
+func nextInspectorConnStyle(cur model.ConnectorStyle, dir int) model.ConnectorStyle {
+	vals := []model.ConnectorStyle{model.ConnectorSolid, model.ConnectorDashed, model.ConnectorDotted}
+	for i, v := range vals {
+		if v == cur {
+			n := (i + dir) % len(vals)
+			if n < 0 {
+				n += len(vals)
+			}
+			return vals[n]
+		}
+	}
+	return vals[0]
 }
 
 // applyFigletFont regenerates the banner shape's content in the given font and
@@ -392,9 +835,60 @@ func plural(n int) string {
 	return "s"
 }
 
+// inspectorPropertyRow lays out one inspector property row: a cursor marker
+// (only on the row the cursor sits on), the label padded to a fixed column so
+// every value starts on the same column, then the value. The cursor row is
+// drawn in the accent colour instead.
+func inspectorPropertyRow(cursor bool, label, value string) string {
+	marker := "  "
+	if cursor {
+		marker = "▸ "
+	}
+	line := " " + marker + fmt.Sprintf("%-16s", label) + value
+	if cursor {
+		line = modalCursorSty.Render(line)
+	} else {
+		line = modalBodySty.Render(line)
+	}
+	return padModalRight(line, modalInnerWidth)
+}
+
+// inspectorHintRow lays out a non-editable row of an inspector panel — the
+// separator, a group header, an endpoint row or the key footer — in the muted
+// hint colour.
+func inspectorHintRow(text string) string {
+	return modalHintSty.Render(padModalRight(" "+text, modalInnerWidth))
+}
+
+// inspectorFooter renders the key hints of an open panel as two rows: the keys
+// that drive the rows — or, while move mode is armed, the keys that slide the
+// panel around, which is all the user needs then — and the keys that move and
+// close it. The rows are kept inside the dialog's width so the border never
+// wraps one.
+func inspectorFooter(moving bool, keys string) []string {
+	if moving {
+		keys = " move mode · arrows slide the panel "
+	}
+	return []string{inspectorHintRow(keys), inspectorHintRow(" m move panel · esc close ")}
+}
+
+// shortID abbreviates a shape UUID for the connector panel's endpoint row: a
+// full UUID does not fit the dialog's width, and the first eight characters are
+// enough to tell two shapes apart on a canvas.
+func shortID(id string) string {
+	if r := []rune(id); len(r) > 8 {
+		return string(r[:8])
+	}
+	return id
+}
+
 // inspectorBlock renders the open inspector as a modal block, or "" when it is
-// closed. It is composited over the canvas like the other dialogs.
+// closed or the object it edits is gone. It is composited over the canvas at
+// the panel's own position (see inspectorPosition), not centred.
 func (m *appModel) inspectorBlock() string {
+	if m.insp != nil && m.insp.connID != "" {
+		return m.inspectorConnBlock()
+	}
 	s := m.inspectorShape()
 	if s == nil {
 		return ""
@@ -403,24 +897,6 @@ func (m *appModel) inspectorBlock() string {
 	row := m.insp.row
 	if row >= len(rows) {
 		row = len(rows) - 1
-	}
-
-	// inspRow lays out one property row: a cursor marker (only on the row the
-	// cursor sits on), the label padded to a fixed column so every value
-	// starts on the same column, then the value. The cursor row is drawn in
-	// the accent colour instead.
-	inspRow := func(cursor bool, label, value string) string {
-		marker := "  "
-		if cursor {
-			marker = "▸ "
-		}
-		line := " " + marker + fmt.Sprintf("%-16s", label) + value
-		if cursor {
-			line = modalCursorSty.Render(line)
-		} else {
-			line = modalBodySty.Render(line)
-		}
-		return padModalRight(line, modalInnerWidth)
 	}
 
 	// The font list can run to hundreds of rows (every installed figlet
@@ -450,8 +926,7 @@ func (m *appModel) inspectorBlock() string {
 		s.Type, s.Width, s.Height, s.X, s.Y)
 
 	lines := []string{modalTitleSty.Render(padModalRight(" "+title, modalInnerWidth))}
-	lines = append(lines, modalHintSty.Render(padModalRight(
-		" "+strings.Repeat("─", modalInnerWidth-1), modalInnerWidth)))
+	lines = append(lines, inspectorHintRow(strings.Repeat("─", modalInnerWidth-1)))
 
 	for i, r := range rows {
 		if r.kind == inspRowFont && (i < fontFirst || i >= fontLast) {
@@ -463,8 +938,8 @@ func (m *appModel) inspectorBlock() string {
 		if r.kind == inspRowPoints {
 			// A group header introduces the four per-side count rows.
 			if i == 6 {
-				lines = append(lines, modalHintSty.Render(padModalRight(
-					"  connection points (connector tool attaches here)", modalInnerWidth)))
+				lines = append(lines, inspectorHintRow(
+					" connection points (connector tool attaches here)"))
 			}
 			label = "  " + label
 		}
@@ -473,16 +948,15 @@ func (m *appModel) inspectorBlock() string {
 			// it is on screen; only the current font carries a marker.
 			if i == fontFirst {
 				if fontFirst > fontStart {
-					lines = append(lines, modalHintSty.Render(padModalRight(
-						fmt.Sprintf("  ↑ %d more font%s", fontFirst-fontStart, plural(fontFirst-fontStart)),
-						modalInnerWidth)))
+					lines = append(lines, inspectorHintRow(
+						fmt.Sprintf("↑ %d more font%s", fontFirst-fontStart, plural(fontFirst-fontStart))))
 				}
-				header := "  figlet font (enter regenerates the banner)"
+				header := " figlet font (enter regenerates the banner)"
 				if fontEnd-fontStart > page {
-					header = fmt.Sprintf("  figlet fonts %d–%d of %d (enter regenerates)",
+					header = fmt.Sprintf(" figlet fonts %d–%d of %d (enter regenerates)",
 						i-fontStart+1, fontLast-fontStart, fontEnd-fontStart)
 				}
-				lines = append(lines, modalHintSty.Render(padModalRight(header, modalInnerWidth)))
+				lines = append(lines, inspectorHintRow(header))
 			}
 			label = "  " + r.font.Name
 			if r.value == "on" {
@@ -491,17 +965,48 @@ func (m *appModel) inspectorBlock() string {
 				value = ""
 			}
 		}
-		lines = append(lines, inspRow(cursor, label, value))
+		lines = append(lines, inspectorPropertyRow(cursor, label, value))
 	}
 
 	if fontStart >= 0 && fontLast < fontEnd {
-		lines = append(lines, modalHintSty.Render(padModalRight(
-			fmt.Sprintf("  ↓ %d more font%s (pgdn pages)", fontEnd-fontLast, plural(fontEnd-fontLast)),
-			modalInnerWidth)))
+		lines = append(lines, inspectorHintRow(
+			fmt.Sprintf("↓ %d more font%s (pgdn pages)", fontEnd-fontLast, plural(fontEnd-fontLast))))
 	}
 
-	lines = append(lines, modalHintSty.Render(padModalRight(
-		" ↑↓ row · pgup/pgdn page · ←→ adjust · enter pick · esc close ", modalInnerWidth)))
+	lines = append(lines, inspectorFooter(m.insp.moving,
+		" ↑↓ row · pgup/pgdn page · ←→ adjust · enter pick ")...)
+
+	return modalStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+}
+
+// inspectorConnBlock renders the connector panel: the line's endpoints as a
+// read-only row, then its editable properties — line style, the arrow head on
+// each end, the router and the label — and its removal.
+func (m *appModel) inspectorConnBlock() string {
+	c := m.inspectorConnector()
+	if c == nil {
+		return ""
+	}
+	rows := m.inspectorConnRows(c)
+	row := m.insp.row
+	if row >= len(rows) {
+		row = len(rows) - 1
+	}
+
+	title := " Inspector — connector "
+	lines := []string{modalTitleSty.Render(padModalRight(" "+title, modalInnerWidth))}
+	lines = append(lines, inspectorHintRow(strings.Repeat("─", modalInnerWidth-1)))
+	// Which two shapes the line joins and how many detours it is forced through:
+	// the endpoints are re-attached by dragging, not edited here.
+	lines = append(lines, inspectorHintRow(fmt.Sprintf(" %s → %s · %d waypoint%s",
+		shortID(c.FromShape), shortID(c.ToShape), len(c.Waypoints), plural(len(c.Waypoints)))))
+
+	for i, r := range rows {
+		lines = append(lines, inspectorPropertyRow(i == row, r.label, r.value))
+	}
+
+	lines = append(lines, inspectorFooter(m.insp.moving,
+		" ↑↓ row · ←→ adjust · enter edit label / delete ")...)
 
 	return modalStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 }

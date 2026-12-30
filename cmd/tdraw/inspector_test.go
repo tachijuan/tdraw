@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/juan/tdraw/internal/figlet"
 	"github.com/juan/tdraw/internal/model"
 )
@@ -392,6 +394,394 @@ func TestInspectorFontListPages(t *testing.T) {
 	if findRow(modalRows(view), header) < 0 {
 		t.Fatalf("pgup did not return to the first page:\n%s", view)
 	}
+}
+
+// newConnectorApp builds an app with two shapes joined by a connector that the
+// select tool holds selected, ready for the connector panel to be opened over
+// it.
+func newConnectorApp(t *testing.T) (*appModel, *model.Connector) {
+	t.Helper()
+	m := newApp(t)
+	a := testRect(5, 5, 10, 4)
+	b := testRect(30, 5, 10, 4)
+	m.doc.AddShape(a)
+	m.doc.AddShape(b)
+	// The right edge of A into the left edge of B: the default connection
+	// points those two shapes carry.
+	c := model.NewConnector(a.ID, 1, b.ID, 3)
+	m.doc.AddConnector(c)
+	m.sel.SetSelectedConnector(c.ID)
+	return m, c
+}
+
+// openConnInspector presses 's' with a connector selected and fails the test
+// when the connector panel does not open.
+func openConnInspector(t *testing.T, m *appModel) *appModel {
+	t.Helper()
+	next := sendKey(t, m, "s")
+	if next.insp == nil {
+		t.Fatalf("inspector did not open with 's' on a selected connector")
+	}
+	if next.insp.shapeID != "" {
+		t.Fatalf("the panel opened in shape mode for %q", next.insp.shapeID)
+	}
+	return next
+}
+
+// connAt fetches a connector from the document, re-fetched after every commit
+// (the same reason as shapeAt).
+func connAt(t *testing.T, m *appModel, id string) *model.Connector {
+	t.Helper()
+	c := m.doc.GetConnector(id)
+	if c == nil {
+		t.Fatalf("connector %q is gone", id)
+	}
+	return c
+}
+
+// TestConnectorInspectorEditsStyleArrowsRouterLabelAndDelete verifies 's' opens
+// a panel for a selected connector and that every property it lists applies to
+// the document and shows up in the rendered view: the line style, the arrow
+// head on each end, the router, the label (typed inline), and the connector's
+// removal.
+func TestConnectorInspectorEditsStyleArrowsRouterLabelAndDelete(t *testing.T) {
+	m, c := newConnectorApp(t)
+	id := c.ID
+
+	// Without a selected connector or shape 's' does nothing.
+	bare := sendKey(t, newApp(t), "s")
+	if bare.insp != nil {
+		t.Fatal("inspector opened with nothing selected")
+	}
+
+	before := m.View()
+	m = openConnInspector(t, m)
+	if m.insp.connID != id {
+		t.Fatalf("panel edits %q, want %q", m.insp.connID, id)
+	}
+	view := m.View()
+	for _, sub := range []string{"Inspector — connector", "line style", "arrow start",
+		"arrow end", "router", "label", "delete"} {
+		if findRow(modalRows(view), sub) < 0 {
+			t.Errorf("connector panel is missing %q:\n%s", sub, view)
+		}
+	}
+
+	// Row 0 is the line style: right steps solid -> dashed, and the canvas
+	// redraws the line.
+	m = sendKey(t, m, "right")
+	if got := connAt(t, m, id).Style; got != model.ConnectorDashed {
+		t.Fatalf("style = %v, want dashed", got)
+	}
+	if findRow(modalRows(m.View()), "dashed") < 0 {
+		t.Fatalf("the panel does not show the new style:\n%s", m.View())
+	}
+
+	// Row 1 is the start arrow (off by default): right turns it on.
+	m = sendKey(t, m, "down")
+	m = sendKey(t, m, "right")
+	if got := connAt(t, m, id).ArrowStart; !got {
+		t.Fatal("the start arrow did not turn on")
+	}
+
+	// Row 2 is the end arrow (on by default): right turns it off, and the
+	// arrowhead leaves the canvas.
+	m = sendKey(t, m, "down")
+	m = sendKey(t, m, "right")
+	if got := connAt(t, m, id).ArrowEnd; got {
+		t.Fatal("the end arrow did not turn off")
+	}
+
+	// Row 3 is the router: right switches to staircase routing, which the
+	// renderer follows.
+	m = sendKey(t, m, "down")
+	m = sendKey(t, m, "right")
+	if got := connAt(t, m, id).Router; got != model.RouterStaircase {
+		t.Fatalf("router = %v, want staircase", got)
+	}
+	if m.View() == before {
+		t.Fatal("the canvas did not change after the connector edits")
+	}
+
+	// Row 4 is the label: enter starts typing it, the runes go in, and enter
+	// applies them to the connector and the drawing.
+	m = sendKey(t, m, "down")
+	m = sendKey(t, m, "enter")
+	if !m.insp.labelEdit {
+		t.Fatal("enter did not start editing the label")
+	}
+	m = typeRunes(t, m, "data")
+	m = sendSpecial(t, m, tea.KeyEnter)
+	if got := connAt(t, m, id).Label; got != "data" {
+		t.Fatalf("label = %q, want %q", got, "data")
+	}
+	if findRow(modalRows(m.View()), `"data"`) < 0 {
+		t.Fatalf("the panel does not show the new label:\n%s", m.View())
+	}
+	if findRow(modalRows(m.View()), "data") < 0 {
+		t.Errorf("the label is not drawn on the connector:\n%s", m.View())
+	}
+
+	// Each edit is one undo step: undo walks back the label.
+	m = sendKey(t, m, "ctrl+z")
+	if got := connAt(t, m, id).Label; got != "" {
+		t.Fatalf("undo did not restore the empty label, got %q", got)
+	}
+
+	// Undo closed the panel with the rest of the history walk, so it is reopened
+	// for the last row: entering the delete row removes the connector and closes
+	// the panel with it.
+	m = openConnInspector(t, m)
+	for i := 0; i < 5; i++ {
+		m = sendKey(t, m, "down")
+	}
+	m = sendKey(t, m, "enter")
+	if m.doc.GetConnector(id) != nil {
+		t.Fatal("the delete row did not remove the connector")
+	}
+	if m.insp != nil {
+		t.Fatal("the panel stayed open after deleting its connector")
+	}
+}
+
+// TestConnectorInspectorClosesOnEscAndMouseClick verifies the connector panel
+// is dismissed by Esc and by a mouse press anywhere, like the shape panel.
+func TestConnectorInspectorClosesOnEscAndMouseClick(t *testing.T) {
+	m, c := newConnectorApp(t)
+
+	m = openConnInspector(t, m)
+	m = sendKey(t, m, "esc")
+	if m.insp != nil {
+		t.Fatal("esc did not close the connector panel")
+	}
+
+	m = openConnInspector(t, m)
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 40, 12)
+	if m.insp != nil {
+		t.Fatal("a mouse press did not dismiss the connector panel")
+	}
+	// The connector itself survived the click that closed the panel.
+	if m.doc.GetConnector(c.ID) == nil {
+		t.Fatal("closing the panel deleted the connector")
+	}
+}
+
+// TestConnectorInspectorLabelEditIsConfirmedNotCancelled verifies that Esc while
+// typing a label applies it and leaves the panel open, so a label can be
+// corrected without dismissing the dialog.
+func TestConnectorInspectorLabelEditIsConfirmedNotCancelled(t *testing.T) {
+	m, c := newConnectorApp(t)
+	m = openConnInspector(t, m)
+
+	m = sendKey(t, m, "down")
+	m = sendKey(t, m, "down")
+	m = sendKey(t, m, "down")
+	m = sendKey(t, m, "down")
+	m = sendKey(t, m, "enter")
+	m = typeRunes(t, m, "abc")
+	m = sendKey(t, m, "backspace")
+	m = sendKey(t, m, "esc")
+
+	if m.insp == nil {
+		t.Fatal("esc closed the panel instead of confirming the label")
+	}
+	if m.insp.labelEdit {
+		t.Fatal("esc did not leave label-editing mode")
+	}
+	if got := connAt(t, m, c.ID).Label; got != "ab" {
+		t.Fatalf("label = %q, want %q (typed over, one character deleted)", got, "ab")
+	}
+}
+
+// TestInspectorOpensBesideTheShapeItEdits verifies the smart default placement:
+// a shape inspector opening over a drawing is composited beside the shape, so
+// the shape's own cells are exactly what they were before the panel opened. A
+// wide terminal is used so the placement is the same on every machine.
+func TestInspectorOpensBesideTheShapeItEdits(t *testing.T) {
+	m := newApp(t)
+	m.winW, m.winH = 200, 40
+	w, h := m.canvasSize()
+	m.cv.SetViewportSize(w, h)
+
+	s := testRect(5, 5, 10, 4)
+	m.doc.AddShape(s)
+	m.sel.SetSelected(s.ID)
+
+	closed := stripANSI(m.View())
+	m = openInspector(t, m)
+	open := stripANSI(m.View())
+
+	// The panel went to the right of the shape, clear of it.
+	if m.insp.x < s.X+s.Width+inspectorGap {
+		t.Fatalf("panel opened at column %d, not beside the shape at (%d,%d)",
+			m.insp.x, s.X, s.Y)
+	}
+	if findRow(modalRows(open), "Inspector") < 0 {
+		t.Fatalf("inspector modal is not composited over the canvas:\n%s", open)
+	}
+
+	// The shape's cells are unchanged: compositing the panel left them alone.
+	for y := s.Y; y < s.Y+s.Height; y++ {
+		row := headerRows + y // the canvas starts below the tool bar
+		want := cellWindow(closed, row, s.X, s.Width)
+		got := cellWindow(open, row, s.X, s.Width)
+		if want == "" {
+			t.Fatalf("test setup: the closed view has no row %d", row)
+		}
+		if got != want {
+			t.Errorf("shape row %d changed under the panel:\n got %q\nwant %q", y, got, want)
+		}
+	}
+}
+
+// TestInspectorMoveModeSlidesAndClampsThePanel verifies that "m" arms move mode,
+// that the arrow keys then slide the panel instead of the cursor row, and that
+// the panel is clamped inside the terminal at every edge.
+func TestInspectorMoveModeSlidesAndClampsThePanel(t *testing.T) {
+	m := newApp(t)
+	m.winW, m.winH = 200, 40
+	w, h := m.canvasSize()
+	m.cv.SetViewportSize(w, h)
+	m.doc.AddShape(testRect(5, 5, 10, 4))
+	m.sel.SetSelected(m.doc.Shapes[0].ID)
+	m = openInspector(t, m)
+
+	// titleColumn is the canvas column the panel's title is drawn at: it shifts
+	// by exactly the distance the panel is moved.
+	titleColumn := func(view string) int {
+		for _, l := range modalRows(view) {
+			if i := strings.Index(l, "Inspector —"); i >= 0 {
+				return i
+			}
+		}
+		return -1
+	}
+	start := titleColumn(m.View())
+	if start < 0 {
+		t.Fatalf("no inspector title in the view:\n%s", m.View())
+	}
+
+	m = sendKey(t, m, "m")
+	if !m.insp.moving {
+		t.Fatal("'m' did not arm move mode")
+	}
+	m = sendKey(t, m, "right")
+	if got := titleColumn(m.View()); got != start+1 {
+		t.Fatalf("the panel moved to column %d, want %d (one cell right)", got, start+1)
+	}
+	// The cursor row is untouched by move mode: the fill is still the default.
+	if got := shapeAt(t, m, m.doc.Shapes[0].ID).FillChar; got != ' ' {
+		t.Fatalf("move mode changed the shape's fill to %q", got)
+	}
+	m = sendKey(t, m, "down")
+	m = sendKey(t, m, "right")
+	if got := shapeAt(t, m, m.doc.Shapes[0].ID).FillChar; got != ' ' {
+		t.Fatalf("moving down changed the fill to %q", got)
+	}
+
+	// A second 'm' leaves move mode and the arrows drive the rows again.
+	m = sendKey(t, m, "m")
+	if m.insp.moving {
+		t.Fatal("the second 'm' did not leave move mode")
+	}
+
+	// Clamped at the left edge: pressing left far past it does not move the
+	// panel any further.
+	m = sendKey(t, m, "m")
+	for i := 0; i < 60; i++ {
+		m = sendKey(t, m, "left")
+	}
+	leftCol := titleColumn(m.View())
+	for i := 0; i < 60; i++ {
+		m = sendKey(t, m, "left")
+	}
+	if got := titleColumn(m.View()); got != leftCol {
+		t.Fatalf("the panel slid past the left edge: column %d then %d", leftCol, got)
+	}
+	if leftCol < 2 {
+		t.Fatalf("the panel's title is at column %d, off the left edge", leftCol)
+	}
+
+	// Clamped at the right and bottom edges the same way, and the panel stays
+	// inside the terminal.
+	cw, ch := m.canvasSize()
+	for i := 0; i < 200; i++ {
+		m = sendKey(t, m, "right")
+		m = sendKey(t, m, "down")
+	}
+	rightCol := titleColumn(m.View())
+	if rightCol < leftCol || rightCol >= cw {
+		t.Fatalf("the panel's title is at column %d, outside the %d-column canvas "+
+			"(left edge was %d)", rightCol, cw, leftCol)
+	}
+	for i := 0; i < 100; i++ {
+		m = sendKey(t, m, "down")
+	}
+	after := titleColumn(m.View())
+	if after != rightCol {
+		t.Fatalf("the panel slid past the bottom edge: column %d then %d", rightCol, after)
+	}
+	// The whole panel is still on screen.
+	if _, bh := inspectorBlockSize(m.inspectorBlock()); m.insp.y+bh > ch {
+		t.Fatalf("the panel hangs off the bottom: %d rows from row %d on a %d-row canvas",
+			bh, m.insp.y, ch)
+	}
+
+	// Esc still closes the panel from move mode.
+	m = sendKey(t, m, "esc")
+	if m.insp != nil {
+		t.Fatal("esc did not close the panel while in move mode")
+	}
+}
+
+// TestInspectorPlacementAvoidsTheObject covers the placement algorithm itself:
+// the panel goes to the right when there is room, to the left, below or above
+// when there is not, and is clamped into the terminal when nothing fits beside
+// the object at all.
+func TestInspectorPlacementAvoidsTheObject(t *testing.T) {
+	const bw, bh = 60, 16 // the panel's display size
+
+	// A wide canvas: the panel fits to the right of the object.
+	if x, y := inspectorPlace(bw, bh, 200, 40, 5, 5, 10, 4); x != 17 || y != 5 {
+		t.Errorf("placement on a wide canvas = (%d,%d), want (17,5)", x, y)
+	}
+	// The object sits at the right edge: the panel goes to its left.
+	if x, _ := inspectorPlace(bw, bh, 200, 40, 130, 5, 10, 4); x != 68 {
+		t.Errorf("placement left of an edge object = %d, want 68", x)
+	}
+	// The object is centred on a canvas too narrow for a panel beside it: the
+	// panel goes below it.
+	if x, y := inspectorPlace(bw, bh, 100, 40, 35, 5, 10, 4); x != 35 || y != 11 {
+		t.Errorf("placement below a centred object = (%d,%d), want (35,11)", x, y)
+	}
+	// The same, with the object at the bottom: the panel goes above it.
+	if x, y := inspectorPlace(bw, bh, 100, 40, 35, 25, 10, 4); x != 35 || y != 7 {
+		t.Errorf("placement above a low object = (%d,%d), want (35,7)", x, y)
+	}
+	// A terminal too small for the panel: it is pinned inside it.
+	for _, c := range [][2]int{{20, 10}, {40, 20}, {61, 17}} {
+		x, y := inspectorPlace(bw, bh, c[0], c[1], 5, 5, 10, 4)
+		if x < 0 || y < 0 || x > c[0] || y > c[1] {
+			t.Errorf("placement on a %dx%d terminal = (%d,%d), outside it", c[0], c[1], x, y)
+		}
+	}
+}
+
+// cellWindow returns the display columns [start, start+n) of one row of a
+// rendered view, or "" when that row is too short to reach them.
+func cellWindow(view string, row, start, n int) string {
+	lines := strings.Split(view, "\n")
+	if row < 0 || row >= len(lines) {
+		return ""
+	}
+	off := displayOffset(lines[row], start)
+	if off < 0 {
+		return ""
+	}
+	if end := displayOffset(lines[row], start+n); end >= 0 {
+		return lines[row][off:end]
+	}
+	return lines[row][off:]
 }
 
 // TestSpreadSideOffsets covers the point-spreading helper the inspector's

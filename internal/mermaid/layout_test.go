@@ -478,6 +478,82 @@ func TestLayoutLongEdgesRunDownOneColumn(t *testing.T) {
 	}
 }
 
+// TestLayoutBackEdgesUseTheClearSide checks which side of the diagram a back
+// edge is routed around. The Login Page -> Authenticated? link ranks upwards
+// with the Route Request box sitting beside its source on the busier side, so
+// its lane has to run up the free left of the diagram — out of the left of its
+// source, up a column clear of every box, and back into the left of its
+// target — rather than crossing the box next door.
+func TestLayoutBackEdgesUseTheClearSide(t *testing.T) {
+	doc := mustParse(t, `flowchart TD
+  Start((Request)) --> Auth{Authenticated?}
+  Auth -->|No| Login[Login Page]
+  Login --> Auth
+  Auth -->|Yes| Router[Route Request]
+`)
+	login := shapeWithLabel(t, doc, "Login Page")
+	auth := shapeWithLabel(t, doc, "Authenticated?")
+	router := shapeWithLabel(t, doc, "Route Request")
+	var back *model.Connector
+	for i := range doc.Connectors {
+		if c := &doc.Connectors[i]; c.FromShape == login.ID && c.ToShape == auth.ID {
+			back = c
+		}
+	}
+	if back == nil {
+		t.Fatal("the Login->Auth back edge is missing")
+	}
+	// Both ends attach on the left of their shapes: the lane runs up the free
+	// side of the diagram, not across the Route Request box on the busy one.
+	if cp := login.Connections[back.FromPoint]; cp.Side != model.SideLeft {
+		t.Errorf("the back edge leaves Login Page on the %v side, want the left", cp.Side)
+	}
+	if cp := auth.Connections[back.ToPoint]; cp.Side != model.SideLeft {
+		t.Errorf("the back edge re-enters Authenticated? on the %v side, want the left", cp.Side)
+	}
+	if len(back.Waypoints) == 0 {
+		t.Fatal("the back edge was routed with no waypoints")
+	}
+	// The lane itself sits in one column, clear of every box in the diagram.
+	minX := maxInt
+	for i := range doc.Shapes {
+		if v := doc.Shapes[i].X; v < minX {
+			minX = v
+		}
+	}
+	laneX := back.Waypoints[0].X
+	for _, wp := range back.Waypoints {
+		if wp.X != laneX {
+			t.Errorf("the back edge's lane zigzags: waypoint at x=%d after x=%d", wp.X, laneX)
+		}
+		if laneX >= minX {
+			t.Errorf("the back edge's lane is at x=%d, not left of the diagram (leftmost box at x=%d)",
+				laneX, minX)
+			break
+		}
+	}
+	// No horizontal leg of the route cuts through the Route Request box: the
+	// full path is the source port, the waypoints and the target port, and
+	// every leg that shares a row must miss the box's span on that row.
+	fx, fy := login.ConnectionPointWorldPos(back.FromPoint)
+	tx, ty := auth.ConnectionPointWorldPos(back.ToPoint)
+	pts := []model.Point{{X: fx, Y: fy}}
+	pts = append(pts, back.Waypoints...)
+	pts = append(pts, model.Point{X: tx, Y: ty})
+	for i := 1; i < len(pts); i++ {
+		a, b := pts[i-1], pts[i]
+		if a.Y != b.Y {
+			continue
+		}
+		lo, hi := min(a.X, b.X), max(a.X, b.X)
+		if b.Y >= router.Y && b.Y <= router.Y+router.Height-1 &&
+			lo <= router.X+router.Width-1 && router.X <= hi {
+			t.Errorf("a horizontal leg at y=%d from x=%d to x=%d crosses the Route Request box",
+				b.Y, lo, hi)
+		}
+	}
+}
+
 // TestLayoutSampleFlowchartsAreSound parses every shipped example and checks
 // the structural invariants of a good drawing: no two node boxes on top of
 // each other and every connector attached to a point on its shapes' outlines.
