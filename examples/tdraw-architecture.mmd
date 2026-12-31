@@ -1,0 +1,67 @@
+flowchart TD
+    CLI["tdraw CLI<br/>--export / --ascii / file arg"]
+    TUI["Bubble Tea TUI<br/>cmd/tdraw: app, modals, help"]
+
+    subgraph import ["Mermaid import"]
+        MMD[".mmd source"]
+        MP["mermaid.Parse<br/>detectDiagramKind"]
+        ML["layoutAndBuild<br/>layered layout, ports, lanes"]
+    end
+
+    subgraph state ["Document state"]
+        DOC["model.Document<br/>shapes, connectors, groups"]
+        HIST["history<br/>snapshot undo/redo"]
+        CV["canvas<br/>viewport + freehand cells"]
+    end
+
+    subgraph tools ["Tools (v r t p e f c w o l u k x z g)"]
+        SEL["select<br/>lasso, move, corner drag"]
+        CREATE["shape tools<br/>drag to create"]
+        CONN["connector tool<br/>points, lanes"]
+        FIG["figlet tool<br/>composer"]
+        FREE["pencil / eraser / fill"]
+    end
+
+    subgraph render ["Render pipeline (every frame + export)"]
+        VS["viewportShifted<br/>translate doc to screen"]
+        RD["RenderDocument<br/>shadows, bodies, content"]
+        RC["RenderConnectors<br/>routes, arrowheads, labels"]
+        OV["overlays<br/>selection, ants, caret"]
+    end
+
+    subgraph io ["File I/O"]
+        FIO["fileio<br/>.tdraw JSON load/save"]
+        EXP["export<br/>flatten to plain text"]
+    end
+
+    FIGfonts["figlet fonts<br/>built-ins + system .flf"]
+
+    CLI -->|launch TUI| TUI
+    CLI -->|--export: no TUI| FIO
+    CLI -->|--export .mmd| MP
+    MMD --> MP
+    MP --> ML
+    ML -->|shapes + verbatim connectors| DOC
+    TUI -->|import dialog| MP
+
+    TUI --> SEL & CREATE & CONN & FIG & FREE
+    SEL -->|move, group, reshape| DOC
+    CREATE -->|new shapes| DOC
+    CONN -->|new connectors| DOC
+    FIG -->|banners| DOC
+    FREE -->|cells| CV
+    DOC <-->|one undo step per gesture| HIST
+
+    FIG -.->|font glyphs| FIGfonts
+
+    TUI ==> VS
+    VS ==> RD
+    RD ==> RC
+    RC ==> OV
+    DOC --> VS
+    CV --> RD
+
+    FIO <-->|save / open| DOC
+    DOC ==> EXP
+    OV -->|frame| SCREEN(["terminal"])
+    EXP -->|stdout / -o| FILE(["plain text"])
