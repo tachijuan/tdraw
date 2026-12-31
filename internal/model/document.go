@@ -206,11 +206,15 @@ func (d *Document) MoveShape(id string, dx, dy int) {
 //
 // A connector with exactly ONE endpoint moved keeps its waypoints where they
 // are: its route is redrawn from the moved endpoint's new connection point
-// through the remaining waypoints, which is what an automatically routed
-// connector already does when one of its shapes moves (its route is
-// recomputed on every render). Only the both-endpoints-moved case translates,
-// because there the whole route — waypoints included — describes geometry
-// between two shapes that moved together.
+// through the remaining waypoints. An automatically routed connector already
+// does this — its route is recomputed on every render — and a verbatim
+// (mermaid-imported) one gets the same treatment at draw time:
+// render.ConnectorPath notices the legs beside the moved connection point have
+// sheared off the lane corners its waypoints still mark, and recomputes the
+// route through those waypoints, so the line stays attached to both shapes.
+// Only the both-endpoints-moved case translates, because there the whole
+// route — waypoints included — describes geometry between two shapes that
+// moved together and must keep it.
 func (d *Document) TranslateConnectorWaypoints(moved map[string]bool, dx, dy int) {
 	shifted := false
 	for i := range d.Connectors {

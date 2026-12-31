@@ -52,6 +52,13 @@ type Font struct {
 // the real .flf fonts encode it: hardblanks resist smushing, so a space in the
 // input keeps its word gap instead of being eaten by the letters around it.
 // Rendering prints hardblanks as spaces, and '$' appears in no glyph art.
+//
+// The glyphs below are full-cell block art: each one fills its rows with no
+// side bearings, the way they were drawn for a layout that gave every character
+// its own cell. The layout engine smushes glyphs at their natural widths, so
+// init pads every glyph row out to a uniform cell width with hardblanks (see
+// padBuiltinGlyphs) — the hardblank padding is what keeps the block art from
+// running into itself under smushing.
 var (
 	// Standard font - the classic FIGlet font
 	Standard = &Font{
@@ -89,7 +96,7 @@ var (
 			'0': {" ###### ", "#      #", "#    # #", "#   #  #", " ###### ", "       "},
 			'1': {"   #   ", "  ##   ", "   #   ", "   #   ", "#######", "       "},
 			'2': {" ###### ", "       #", "  ##### ", " #      ", "#######", "       "},
-			'3': {" ###### ", "       #", "   #### ", "       #", " ###### ", "       "},
+			'3': {"###### ", "      #", "  #### ", "      #", "###### ", "      "},
 			'4': {"#      #", "#     ##", "#######", "      # ", "      # ", "       "},
 			'5': {"#######", "#      ", "#######", "       #", "#######", "       "},
 			'6': {" ###### ", "#      ", "#######", "#      #", " ###### ", "       "},
@@ -172,7 +179,7 @@ var (
 			'P': {"#########  ", "#        # ", "#        # ", "#########  ", "#          ", "#          ", "#          "},
 			'Q': {"  #######  ", " #       # ", "#         #", "#         #", "#       ###", " #       # ", "  ####### #"},
 			'R': {"#########  ", "#        # ", "#        # ", "#########  ", "#       #  ", "#        # ", "#         #"},
-			'S': {"  ######## ", " #        ", "  #######  ", "         # ", "         # ", " #       # ", "  #######  "},
+			'S': {" ######## ", "#        ", " #######  ", "        # ", "        # ", "#       # ", " #######  "},
 			'T': {"###########", "     #     ", "     #     ", "     #     ", "     #     ", "     #     ", "     #     "},
 			'U': {"#         #", "#         #", "#         #", "#         #", "#         #", " #       # ", "  #######  "},
 			'V': {"#         #", "#         #", " #       # ", "  #     #  ", "   #   #   ", "    # #    ", "     #     "},
@@ -183,13 +190,13 @@ var (
 			'0': {"  #######  ", " #       # ", "#    #   # ", "#   # #  # ", "#  #   # # ", " #       # ", "  #######  "},
 			'1': {"    #     ", "   ##     ", "    #     ", "    #     ", "    #     ", "    #     ", "##########"},
 			'2': {"  #######  ", " #       # ", "        #  ", "      #    ", "    #      ", "  #        ", "###########"},
-			'3': {"  #######  ", " #       # ", "        #  ", "   ######  ", "        #  ", " #       # ", "  #######  "},
+			'3': {" #######  ", "#       # ", "       #  ", "  ######  ", "       #  ", "#       # ", " #######  "},
 			'4': {"#        #", "#       # ", "#      #  ", "#######   ", "       #  ", "       #  ", "       #  "},
 			'5': {"##########", "#         ", "########  ", "         # ", "         # ", " #       # ", "  #######  "},
 			'6': {"  #######  ", " #        ", "########  ", "#       # ", "#       # ", " #       # ", "  #######  "},
 			'7': {"##########", "        # ", "       #  ", "      #   ", "     #    ", "    #     ", "   #      "},
-			'8': {"  #######  ", " #       # ", " #       # ", "  #######  ", " #       # ", " #       # ", "  #######  "},
-			'9': {"  #######  ", " #       # ", " #       # ", "  #########", "         # ", "        #  ", "  #######  "},
+			'8': {" #######  ", "#       # ", "#       # ", " #######  ", "#       # ", "#       # ", " #######  "},
+			'9': {" #######  ", "#       # ", "#       # ", " #########", "        # ", "       #  ", " #######  "},
 			' ': {"$$$$$$$$$$$", "$$$$$$$$$$$", "$$$$$$$$$$$", "$$$$$$$$$$$", "$$$$$$$$$$$", "$$$$$$$$$$$", "$$$$$$$$$$$"},
 		},
 	}
@@ -230,7 +237,7 @@ var (
 			'0': {" ###### ", "#      #", "#    # #", "#   #  #", " ###### ", "       "},
 			'1': {"   #   ", "  ##   ", "   #   ", "   #   ", "#######", "       "},
 			'2': {" ###### ", "       #", "  ##### ", " #      ", "#######", "       "},
-			'3': {" ###### ", "       #", "   #### ", "       #", " ###### ", "       "},
+			'3': {"###### ", "      #", "  #### ", "      #", "###### ", "      "},
 			'4': {"#      #", "#     ##", "#######", "      # ", "      # ", "       "},
 			'5': {"#######", "#      ", "#######", "       #", "#######", "       "},
 			'6': {" ###### ", "#      ", "#######", "#      #", " ###### ", "       "},
@@ -257,7 +264,7 @@ var (
 			'G': {"  GGGGG  ", " GG   GG ", "GG      ", "GG   GGG", " GG   GG ", "  GGGGG  ", "       "},
 			'H': {"HH   HH", "HH   HH", "HHHHHHH", "HH   HH", "HH   HH", "HH   HH", "       "},
 			'I': {"IIIIIII", "   II  ", "   II  ", "   II  ", "   II  ", "IIIIIII", "       "},
-			'J': {"    JJJJJ", "      JJ ", "      JJ ", " JJ   JJ ", "  JJJJJ  ", "       ", "       "},
+			'J': {"   JJJJJ", "     JJ ", "     JJ ", "JJ   JJ ", "  JJJJJ ", "      ", "      "},
 			'K': {"HH   HH", "HH  HH ", "HHHH   ", "HH  HH ", "HH   HH", "HH   HH", "       "},
 			'L': {"LL     ", "LL     ", "LL     ", "LL     ", "LL     ", "LLLLLLL", "       "},
 			'M': {"HH   HH", "HHH HHH", "HH H HH", "HH   HH", "HH   HH", "HH   HH", "       "},
@@ -266,7 +273,7 @@ var (
 			'P': {"PPPPPP ", "PP   PP", "PPPPPP ", "PP     ", "PP     ", "PP     ", "       "},
 			'Q': {"  QQQQQ  ", " QQ   QQ ", "QQ     QQ", "QQ   QQQQ", " QQ   QQ ", "  QQQQQ Q", "       "},
 			'R': {"RRRRRR ", "RR   RR", "RRRRRR ", "RR  RR  ", "RR   RR", "RR   RR", "       "},
-			'S': {"  SSSSS  ", " SS    ", "  SSSSS  ", "      SS ", " SS    ", "  SSSSS  ", "       "},
+			'S': {" SSSSS  ", "SS    ", " SSSSS  ", "     SS ", "SS    ", " SSSSS  ", "      "},
 			'T': {"TTTTTTT", "   TT  ", "   TT  ", "   TT  ", "   TT  ", "   TT  ", "       "},
 			'U': {"UU   UU", "UU   UU", "UU   UU", "UU   UU", "UU   UU", " UUUUU ", "       "},
 			'V': {"UU   UU", "UU   UU", "UU   UU", " UU UU ", "  UUU  ", "   U   ", "       "},
@@ -277,13 +284,13 @@ var (
 			'0': {"  00000  ", " 00   00 ", "00  0  00", "00  0  00", " 00   00 ", "  00000  ", "       "},
 			'1': {"   11   ", "  111   ", "   11   ", "   11   ", "   11   ", "1111111 ", "       "},
 			'2': {"  22222  ", " 22   22 ", "     22  ", "   22    ", " 22      ", "2222222 ", "       "},
-			'3': {"  33333  ", " 33   33 ", "    333  ", "    333  ", " 33   33 ", "  33333  ", "       "},
+			'3': {" 33333  ", "33   33 ", "   333  ", "   333  ", "33   33 ", " 33333  ", "      "},
 			'4': {"44   44", "44   44", "4444444", "    44 ", "    44 ", "    44 ", "       "},
 			'5': {"5555555", "55     ", "55555  ", "     55", "55   55", " 55555 ", "       "},
 			'6': {"  66666  ", " 66     ", "6666666 ", "66    66", " 66   66 ", "  66666  ", "       "},
 			'7': {"7777777", "     77", "    77 ", "   77  ", "  77   ", " 77    ", "       "},
-			'8': {"  88888  ", " 88   88 ", " 88   88 ", "  88888  ", " 88   88 ", "  88888  ", "       "},
-			'9': {"  99999  ", " 99   99 ", " 99   99 ", "  999999 ", "      99 ", "  99999  ", "       "},
+			'8': {" 88888  ", "88   88 ", "88   88 ", " 88888  ", "88   88 ", " 88888  ", "      "},
+			'9': {" 99999  ", "99   99 ", "99   99 ", " 999999 ", "     99 ", " 99999  ", "      "},
 			' ': {"$$$$$$$", "$$$$$$$", "$$$$$$$", "$$$$$$$", "$$$$$$$", "$$$$$$$", "$$$$$$$"},
 		},
 	}
@@ -291,10 +298,50 @@ var (
 
 // The built-in fonts are drawn by hand in this file and carry no .flf header,
 // so they have no smushmode of their own; give them the same default kerning
-// rules figlet(1) applies to a font whose header does not specify one.
+// rules figlet(1) applies to a font whose header does not specify one, and pad
+// their glyphs out to uniform cells so the smushing rules cannot bite into the
+// block art (see padBuiltinGlyphs).
 func init() {
 	for _, f := range []*Font{Standard, Small, Big, Shadow, Banner3} {
 		f.SmushMode = defaultSmushMode
+		padBuiltinGlyphs(f)
+	}
+}
+
+// padBuiltinGlyphs pads every row of every glyph of a built-in font out to the
+// font's uniform cell width — one column wider than its widest artwork row —
+// with the font's hardblank.
+//
+// The built-in glyphs are full-cell block art with no side bearings: they were
+// drawn for a layout that gave every character its own cell, and laid out at
+// their natural widths the full-width runs of neighbouring letters fuse into
+// one and the diagonals run into each other. The hardblank padding restores
+// the cell each glyph was drawn for: every row ends in a hardblank, and a
+// hardblank resists smushing, so the overlap between any two built-in glyphs
+// computes to zero and the banner is the cells laid side by side — the extra
+// column being the separator between them. It is also what the space glyph
+// already relied on: a space reads as a full cell of hardblanks, a word gap
+// smushing cannot eat. '$' appears in no glyph art, so the padding cannot
+// collide with it.
+func padBuiltinGlyphs(f *Font) {
+	w := 0
+	for _, glyph := range f.Letters {
+		for _, row := range glyph {
+			if n := utf8.RuneCountInString(row); n > w {
+				w = n
+			}
+		}
+	}
+	w++ // the separator column between two cells
+	for ch, glyph := range f.Letters {
+		padded := make([]string, len(glyph))
+		for j, row := range glyph {
+			if n := utf8.RuneCountInString(row); n < w {
+				row += strings.Repeat(string(f.HardBlank), w-n)
+			}
+			padded[j] = row
+		}
+		f.Letters[ch] = padded
 	}
 }
 
@@ -332,13 +379,15 @@ func GetFont(name string) *Font {
 	return Standard
 }
 
-// CellWidth returns the width of the font's widest glyph.
+// CellWidth returns the width of the font's widest glyph row.
 //
 // It is a rough per-character measure rather than the layout pitch: glyphs are
 // laid out at their own natural widths and smushed together (see layout), so a
-// narrow character occupies fewer columns than this. Callers use it where a
-// single conservative cell width is enough — estimating where the caret sits in
-// a live banner preview, for instance.
+// narrow character occupies fewer columns than this. The built-in fonts pad
+// every glyph out to a uniform cell (see padBuiltinGlyphs), so for them this is
+// exactly the pitch; for external fonts it stays the conservative upper bound
+// it always was. Callers that need the real column of a character use Width or
+// CaretColumn, which measure the laid-out banner.
 func (f *Font) CellWidth() int {
 	w := 0
 	for _, glyph := range f.Letters {
@@ -715,6 +764,27 @@ func (f *Font) Width(text string) int {
 		}
 	}
 	return w
+}
+
+// CaretColumn returns the banner column a caret after text[:at] sits in: the
+// width the prefix already occupies, measured with the very layout the banner
+// is rendered with. It is the honest column for a kerned font, where characters
+// advance by their own widths rather than a uniform pitch — a per-character
+// estimate drifts further from the banner the more the font kerns and leaves
+// blank columns to the right of the text. A live banner preview uses it to
+// place its caret and size its box to the real banner.
+func (f *Font) CaretColumn(text string, at int) int {
+	if f == nil {
+		f = Standard
+	}
+	r := []rune(text)
+	if at < 0 {
+		at = 0
+	}
+	if at > len(r) {
+		at = len(r)
+	}
+	return f.Width(string(r[:at]))
 }
 
 // RenderGrid lays text out as a fixed-width grid: exactly font.Rows() lines,

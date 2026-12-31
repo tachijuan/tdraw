@@ -38,6 +38,24 @@ type Shape struct {
 	// Source records the text a FIGlet banner was generated from, so a banner
 	// can be re-edited (double-click in select mode). Empty for other shapes.
 	Source string `json:"source,omitempty"`
+	// Freehand holds the cells of a ShapeFreehand drawing: a pencil stroke
+	// picked up by the lasso becomes a drawing object, its cells living on the
+	// shape instead of the canvas layer so selection, moving, grouping and
+	// deleting treat it like any other object. Each cell is an offset from the
+	// shape's top-left corner, so moving the shape carries the whole drawing.
+	Freehand []FreehandCell `json:"freehand,omitempty"`
+}
+
+// FreehandCell is one cell of a ShapeFreehand drawing: a rune and colors at an
+// offset from the shape's top-left corner. Empty color strings mean "inherit
+// the shape's (or the terminal's) default", exactly like the canvas layer's
+// CellData.
+type FreehandCell struct {
+	DX   int    `json:"dx"`
+	DY   int    `json:"dy"`
+	Rune rune   `json:"r"`
+	FG   string `json:"fg,omitempty"`
+	BG   string `json:"bg,omitempty"`
 }
 
 // NewShape creates a new shape with a generated UUID.
@@ -68,7 +86,33 @@ func (s *Shape) Clone() *Shape {
 		c.Connections = make([]ConnectionPoint, len(s.Connections))
 		copy(c.Connections, s.Connections)
 	}
+	if s.Freehand != nil {
+		// FreehandCell is a value type (only strings and numbers), so a flat
+		// copy deep-copies the drawing's cells.
+		c.Freehand = make([]FreehandCell, len(s.Freehand))
+		copy(c.Freehand, s.Freehand)
+	}
 	return &c
+}
+
+// FreehandChar returns the character a freehand drawing is drawn with: the rune
+// of its first cell, falling back to FillChar for a drawing that holds no
+// cells. It is the value the inspector's draw-char row edits.
+func (s *Shape) FreehandChar() rune {
+	if len(s.Freehand) > 0 && s.Freehand[0].Rune != 0 {
+		return s.Freehand[0].Rune
+	}
+	return s.FillChar
+}
+
+// SetFreehandChar redraws every cell of a freehand drawing with char, keeping
+// each cell's offsets and colors. FillChar tracks the change so a drawing never
+// reports two different characters for itself.
+func (s *Shape) SetFreehandChar(char rune) {
+	for i := range s.Freehand {
+		s.Freehand[i].Rune = char
+	}
+	s.FillChar = char
 }
 
 // Bounds returns the bounding rectangle of the shape.

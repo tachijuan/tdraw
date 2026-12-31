@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"github.com/juan/tdraw/internal/canvas"
 	"github.com/juan/tdraw/internal/connector"
 	"github.com/juan/tdraw/internal/model"
 	"github.com/juan/tdraw/internal/render"
@@ -57,6 +58,11 @@ type SelectTool struct {
 	connDragSnapOK    bool
 	connDragCurX      int // raw cursor position during endpoint drags
 	connDragCurY      int
+
+	// fcv is the canvas whose freehand layer the lasso picks up: cells inside
+	// a drag-select rectangle become one drawing object (see drawing.go). The
+	// application binds it with SetCanvas; nil means strokes stay on the canvas.
+	fcv *canvas.Canvas
 }
 
 // NewSelectTool creates a select tool.
@@ -920,6 +926,12 @@ func (t *SelectTool) nudgeSelected(doc *model.Document, dx, dy int) {
 // connectors are routed through their absolute waypoints as-is, so without
 // this their routes — and the labels placed along them — shear away from the
 // shapes they link the moment the selection is dragged.
+//
+// A connector with only ONE endpoint in the moved set (a partial lasso, a
+// locked shape left behind) keeps its waypoints: its route must adapt to one
+// shape having moved relative to the other, and render.ConnectorPath
+// re-anchors the legs that sheared off the moved connection point when it
+// computes the route (see its verbatim shear repair).
 func (t *SelectTool) moveSelection(doc *model.Document, dx, dy int) {
 	if doc == nil {
 		return
@@ -993,6 +1005,13 @@ func (t *SelectTool) finishDragSelect(doc *model.Document) {
 		if sx0 <= x1 && sx1 >= x0 && sy0 <= y1 && sy1 >= y0 {
 			t.selectedIDs = append(t.selectedIDs, s.ID)
 		}
+	}
+	// Freehand marks inside the rectangle are picked up like any other object:
+	// the enclosed cells become one drawing object and join the selection (see
+	// drawing.go). A nil canvas or an empty rectangle collects nothing.
+	if s := CollectFreehandDrawing(t.fcv, x0, y0, x1, y1); s != nil {
+		doc.AddShape(s)
+		t.selectedIDs = append(t.selectedIDs, s.ID)
 	}
 }
 

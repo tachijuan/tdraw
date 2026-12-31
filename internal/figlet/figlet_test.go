@@ -3,6 +3,7 @@ package figlet
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -421,10 +422,13 @@ func TestRenderMatchesFigletBinary(t *testing.T) {
 // TestRenderBuiltinLetterSpacingIsTight is the regression test for the giant
 // spacing on the built-in fonts: the old layout charged every character a full
 // cell plus a separator, so "Hi" came out two cells wider per letter than the
-// art needs. The smushed layout must keep the letters within a column of each
-// other — the exact banner is pinned, so any relayout shows up here.
+// art needs. The layout must keep the letters within a column of each other —
+// the exact banner is pinned, so any relayout shows up here.
 func TestRenderBuiltinLetterSpacingIsTight(t *testing.T) {
-	const want = "#     #######\n#     #  #\n#######  #\n#     #  #\n#     #######"
+	// The built-in glyphs are full-cell block art padded out to uniform cells
+	// (see padBuiltinGlyphs): each letter keeps its cell and the cell separator
+	// is the single blank column between the two banners.
+	const want = "#     #   #######\n#     #      #\n#######      #\n#     #      #\n#     #   #######"
 	if got := normalizeBanner(Render("Hi", Standard)); got != want {
 		t.Errorf("Render(\"Hi\", Standard) =\n%s\nwant:\n%s", got, want)
 	}
@@ -432,6 +436,107 @@ func TestRenderBuiltinLetterSpacingIsTight(t *testing.T) {
 	// measured apart plus a single separator column.
 	if w, limit := Standard.Width("Hi"), Standard.Width("H")+Standard.Width("I")+1; w > limit {
 		t.Errorf("Standard.Width(\"Hi\") = %d, want at most %d (the two glyphs plus one column)", w, limit)
+	}
+}
+
+// goldenBuiltinStandardHiThere is the exact banner the built-in Standard font
+// prints for "Hi There" (mixed case: the built-in fonts carry uppercase art
+// and a lowercase letter renders as its uppercase, the way the figlet(1)
+// binary's case-insensitive fonts do). The built-in glyphs are full-cell block
+// art padded out to uniform cells, so the banner is the cells laid side by
+// side — every letter in its own cell, no run of art fused into its neighbour.
+// The golden is pinned so any change to the cell padding or the smush rules
+// shows up here.
+var goldenBuiltinStandardHiThere = strings.Join([]string{
+	"#     #   #######             #######   #     #   #######   #######   #######",
+	"#     #      #                   #      #     #   #         #      #  #",
+	"#######      #                   #      #######   #####     #######   #####",
+	"#     #      #                   #      #     #   #         #    #    #",
+	"#     #   #######                #      #     #   #######   #     #   #######",
+}, "\n")
+
+// goldenBuiltinBigGo is the same for the built-in Big font: "Go".
+var goldenBuiltinBigGo = strings.Join([]string{
+	"  #######     #######",
+	" #       #   #       #",
+	"#           #         #",
+	"#           #         #",
+	"#       ### #         #",
+	" #       #   #       #",
+	"  #######     #######",
+}, "\n")
+
+// TestRenderBuiltinBannerGoldens pins the built-in banners against exact
+// goldens, the way TestRenderMatchesFigletBinary pins the external ones: the
+// kerning port must not fuse the built-in block art into itself, and mixed
+// case must render as the uppercase art.
+func TestRenderBuiltinBannerGoldens(t *testing.T) {
+	for _, tt := range []struct {
+		font   *Font
+		text   string
+		golden string
+	}{
+		{Standard, "Hi There", goldenBuiltinStandardHiThere},
+		{Big, "Go", goldenBuiltinBigGo},
+	} {
+		got := normalizeBanner(Render(tt.text, tt.font))
+		want := normalizeBanner(tt.golden)
+		if got != want {
+			t.Errorf("Render(%q, built-in %s) =\n%s\nwant:\n%s", tt.text, tt.font.Name, got, want)
+		}
+	}
+}
+
+// TestBuiltinGlyphsNeverOverlap is the column-invariant regression test for
+// the kerning port on the built-in fonts. Their glyphs are full-cell block
+// art with no side bearings: laid out at their natural widths under the
+// smushing rules, the full-width runs of neighbouring letters fused into one
+// and the diagonals ran into each other. The cell padding must keep every
+// glyph in its own cell — measured alone and beside every other glyph — so a
+// banner is the cells laid side by side and no art column is ever shared by
+// two characters.
+func TestBuiltinGlyphsNeverOverlap(t *testing.T) {
+	for _, f := range []*Font{Standard, Small, Big, Shadow, Banner3} {
+		cell := f.CellWidth()
+		chars := make([]rune, 0, len(f.Letters))
+		for ch := range f.Letters {
+			chars = append(chars, ch)
+		}
+		sort.Slice(chars, func(i, j int) bool { return chars[i] < chars[j] })
+
+		// Every glyph occupies exactly the uniform cell, alone.
+		for _, ch := range chars {
+			if w := f.Width(string(ch)); w != cell {
+				t.Errorf("%s: Width(%q) = %d, want the uniform cell %d", f.Name, string(ch), w, cell)
+			}
+		}
+
+		// And beside any other glyph: the two-character banner must be the two
+		// single-character grids joined column for column — an overlap would
+		// show up as a row that is not the concatenation.
+		for _, a := range chars {
+			ga := strings.Split(RenderGrid(string(a), f), "\n")
+			for _, b := range chars {
+				gb := strings.Split(RenderGrid(string(b), f), "\n")
+				gab := strings.Split(RenderGrid(string(a)+string(b), f), "\n")
+				for i := range gab {
+					if gab[i] != ga[i]+gb[i] {
+						t.Errorf("%s: glyphs %q and %q share a column: row %d = %q, want %q + %q",
+							f.Name, string(a), string(b), i, gab[i], ga[i], gb[i])
+						break
+					}
+				}
+			}
+		}
+
+		// A whole word is exactly n cells wide, spaces included.
+		for _, text := range []string{"Hi There", "AV9", "a b"} {
+			want := len([]rune(text)) * cell
+			if w := f.Width(text); w != want {
+				t.Errorf("%s: Width(%q) = %d, want %d (%d cells of %d)",
+					f.Name, text, w, want, len([]rune(text)), cell)
+			}
+		}
 	}
 }
 

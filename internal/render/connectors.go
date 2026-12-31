@@ -203,6 +203,21 @@ func (r *Renderer) shapeOutlineGlyphs(shape *model.Shape) map[connector.Pt]rune 
 // labelRows is the number of blank rows left between a connector and its label.
 const labelRows = 1
 
+// RenderConnectorLabel draws a connector's label on top of its already-painted
+// route. The selection highlight repaints the route in the selection colour
+// after the batch render's label pass, which erases the label cells sitting on
+// the line; the highlight puts the label back with this, so a labelled
+// connector keeps showing its text while it is selected and the moment a label
+// edit is applied. An empty label draws nothing; an empty fg resolves to the
+// connector's default colour, and a colour (the selection's, for example)
+// tints the text.
+func (r *Renderer) RenderConnectorLabel(buf *CellBuffer, path []connector.Pt, label, fg string) {
+	if r == nil || buf == nil || label == "" {
+		return
+	}
+	r.renderConnectorLabel(buf, path, label, fg)
+}
+
 // renderConnectorLabel draws a connector's label.
 //
 // A single-line label sits INLINE on the route: the longest straight horizontal
@@ -264,14 +279,23 @@ func (r *Renderer) renderConnectorLabel(buf *CellBuffer, path []connector.Pt, la
 // candidate row, scanning outwards from the route (above first, then below),
 // whose text cells are all free. It returns the row above the route when no
 // candidate is free, so the label still lands next to its own connector.
+//
+// A row already carrying this label's own text counts as free: the label can
+// be placed twice in one frame — the batch render's label pass and the
+// selection highlight's repaint over the route it just erased — and treating
+// the first placement as an obstacle would walk the second one to another row
+// and leave a duplicate behind.
 func fallbackRow(buf *CellBuffer, cells []connector.Pt, mid connector.Pt, lines []string) int {
 	own := make(map[connector.Pt]bool, len(cells))
 	for _, p := range cells {
 		own[p] = true
 	}
-	// spans[k] is the row offset of one label line above the anchor row and
-	// the cell span its text occupies there.
-	type span struct{ dy, x0, x1 int }
+	// spans[k] is the row offset of one label line above the anchor row, the
+	// cell span its text occupies there, and the text itself.
+	type span struct {
+		dy, x0, x1 int
+		text       []rune
+	}
 	var spans []span
 	for i, line := range lines {
 		t := strings.TrimRight(line, " \t")
@@ -279,7 +303,7 @@ func fallbackRow(buf *CellBuffer, cells []connector.Pt, mid connector.Pt, lines 
 			continue
 		}
 		w := runewidth.StringWidth(t)
-		spans = append(spans, span{-(len(lines) - 1 - i), mid.X - w/2, mid.X - w/2 + w - 1})
+		spans = append(spans, span{-(len(lines) - 1 - i), mid.X - w/2, mid.X - w/2 + w - 1, []rune(t)})
 	}
 	if len(spans) == 0 {
 		return mid.Y - labelRows
@@ -293,6 +317,11 @@ func fallbackRow(buf *CellBuffer, cells []connector.Pt, mid connector.Pt, lines 
 			for x := s.x0; x <= s.x1; x++ {
 				c, ok := buf.Get(x, row)
 				if ok && !c.Blank() && !own[connector.Pt{X: x, Y: row}] {
+					if i := x - s.x0; i >= 0 && i < len(s.text) && c.Rune == s.text[i] {
+						// This label's own text from an earlier placement in
+						// the same frame: not an obstacle, overwrite it.
+						continue
+					}
 					return false
 				}
 			}
@@ -411,7 +440,21 @@ func ConnectorPath(conn *model.Connector, doc *model.Document) []connector.Pt {
 		path = append(path, connector.Pt{X: fx, Y: fy})
 		path = append(path, waypoints...)
 		path = append(path, connector.Pt{X: tx, Y: ty})
-		return dedupeAdjacent(path)
+		path = dedupeAdjacent(path)
+		// The waypoints are absolute coordinates, but the connection points
+		// beside them are not: a shape that moved or was resized after the
+		// import — a partial lasso drag leaves the connectors touching it
+		// behind — shears the legs next to its ports off the lane corners,
+		// and the cell walker draws such a jump as its two endpoints only,
+		// breaking the line in mid-air. Recompute the route through the same
+		// waypoints whenever a leg sheared, so every segment lands on its
+		// connection point; a route whose legs are all still orthogonal keeps
+		// its verbatim geometry untouched.
+		if legSheared(path) {
+			return connector.RouteVia(path[0], path[1:len(path)-1], path[len(path)-1],
+				fromDir, toDir, obstaclesOf(doc), routeStyleOf(conn.Router))
+		}
+		return path
 	}
 
 	return connector.RouteVia(
@@ -422,6 +465,22 @@ func ConnectorPath(conn *model.Connector, doc *model.Document) []connector.Pt {
 		obstaclesOf(doc),
 		routeStyleOf(conn.Router),
 	)
+}
+
+// legSheared reports whether any consecutive pair of points of a route is a
+// jump: a step that is neither axis-aligned nor a 45-degree diagonal. The cell
+// walker (expandPath) draws such a step as its two endpoints only and skips
+// the cells in between, leaving the line broken — the shear a shape leaves
+// behind at its connection points when it moves away from a stale waypoint.
+func legSheared(path []connector.Pt) bool {
+	for i := 0; i+1 < len(path); i++ {
+		dx := path[i+1].X - path[i].X
+		dy := path[i+1].Y - path[i].Y
+		if dx != 0 && dy != 0 && abs(dx) != abs(dy) {
+			return true
+		}
+	}
+	return false
 }
 
 // RenderConnectorPath draws an already-computed route.
@@ -748,6 +807,10 @@ func dirOf(d connector.Pt) (connector.Dir, bool) {
 // a slant the head must stand clear of, and the route's own end cell otherwise.
 // shape may be nil, in which case the end cell is returned. It reports false
 // when the route is too short or its end has no direction.
+//
+// The path is expanded to cells first, exactly like drawRoute does: a route's
+// last segment can span several cells, and the head sits next to the terminal
+// CELL, not next to the corner the segment starts at.
 func (r *Renderer) RouteArrowHead(path []connector.Pt, atStart bool, shape *model.Shape) (connector.Pt, bool) {
 	if len(path) < 2 {
 		return connector.Pt{}, false
@@ -756,7 +819,11 @@ func (r *Renderer) RouteArrowHead(path []connector.Pt, atStart bool, shape *mode
 	if shape != nil {
 		outline = r.shapeOutlineGlyphs(shape)
 	}
-	p, _, _, d, _ := arrowHeadAt(path, atStart, outline)
+	cells, _ := expandPath(path)
+	if len(cells) < 2 {
+		return connector.Pt{}, false
+	}
+	p, _, _, d, _ := arrowHeadAt(cells, atStart, outline)
 	if _, ok := dirOf(d); !ok {
 		return connector.Pt{}, false
 	}

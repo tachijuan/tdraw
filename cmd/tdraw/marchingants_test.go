@@ -143,6 +143,44 @@ func TestMultiSelectionBoundingBoxDisappears(t *testing.T) {
 	}
 }
 
+// TestMarchingAntsCornersArePlus verifies the four corners of the marching
+// ants bounding box carry a '+' instead of a dash fragment, at every frame of
+// the animation: the corner anchors stay fixed while the edges march.
+func TestMarchingAntsCornersArePlus(t *testing.T) {
+	model.SetASCIIOnly(false)
+	defer model.SetASCIIOnly(false)
+
+	m := selectTwoRects(t)
+	x0, y0, x1, y1, ok := m.sel.SelectionBounds(m.doc)
+	if !ok {
+		t.Fatal("no selection bounds")
+	}
+	vx, vy := m.cv.ViewportX, m.cv.ViewportY
+	bx0, by0, bx1, by1 := x0-vx-1, y0-vy-1, x1-vx+1, y1-vy+1
+
+	// Check several animation frames: the corners must be '+' in all of them,
+	// never the dash glyphs of the edges.
+	for _, offset := range []int{0, 1, 2, 3} {
+		m.antsOffset = offset
+		buf := render.NewCellBuffer(140, 22)
+		m.paintMultiSelectionBox(buf, viewportShifted(m.doc, vx, vy))
+		for _, corner := range [][2]int{{bx0, by0}, {bx1, by0}, {bx0, by1}, {bx1, by1}} {
+			c, found := buf.Get(corner[0], corner[1])
+			if !found || c.Blank() {
+				t.Errorf("offset %d: corner (%d,%d) is not drawn", offset, corner[0], corner[1])
+				continue
+			}
+			if c.Rune != '+' {
+				t.Errorf("offset %d: corner (%d,%d) = %q, want '+'", offset, corner[0], corner[1], c.Rune)
+			}
+			if c.FGColor != render.ColorSelectionHandle {
+				t.Errorf("offset %d: corner (%d,%d) has colour %q, want %q",
+					offset, corner[0], corner[1], c.FGColor, render.ColorSelectionHandle)
+			}
+		}
+	}
+}
+
 // cellAt returns the rune at display column x, row y of a rendered view, or 0
 // when the coordinates fall outside it.
 func cellAt(view string, x, y int) rune {

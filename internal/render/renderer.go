@@ -53,9 +53,12 @@ func (r *Renderer) RenderShape(buf *CellBuffer, shape *model.Shape, selected boo
 // shape whose ID appears in selectedIDs is drawn as selected, so a
 // multi-selection highlights all of its members, not just one.
 //
-// Drop shadows are drawn in a pass of their own before any shape body, so they
-// composite under every shape; RenderConnectors is then meant to run after
-// this, keeping connectors on top of everything.
+// Each shape's drop shadow is drawn immediately before its own body, in Z
+// order: a shadow paints over everything drawn so far — the freehand layer and
+// every lower shape included — while its own body and every higher shape draw
+// after it and win. The shadow therefore lands ON the objects below its shape,
+// which is what a drop shadow is for; RenderConnectors is then meant to run
+// after this, keeping connectors on top of everything.
 func (r *Renderer) RenderDocument(buf *CellBuffer, doc *model.Document, selectedIDs []string) {
 	if r == nil || buf == nil || doc == nil {
 		return
@@ -68,19 +71,18 @@ func (r *Renderer) RenderDocument(buf *CellBuffer, doc *model.Document, selected
 	}
 	order := drawOrder(doc)
 	// Grow any figlet banner whose border needs room around its art before
-	// anything is drawn, the shadow pass included (see fitBannerForBorder in
+	// anything is drawn, its shadow included (see fitBannerForBorder in
 	// shapes.go).
 	for _, i := range order {
 		fitBannerForBorder(&doc.Shapes[i])
 	}
-	// Shadows form their own pass before any body is drawn, so every shadow
-	// composites under every shape (and, since RenderConnectors runs after
-	// this, under every connector too).
-	r.RenderShadows(buf, doc)
 	for _, i := range order {
 		s := &doc.Shapes[i]
 		if s.Hidden {
 			continue
+		}
+		if s.Shadow {
+			r.renderShadow(buf, s)
 		}
 		r.renderBody(buf, s, selected[s.ID])
 	}
@@ -141,6 +143,12 @@ func (r *Renderer) RenderSelectionBox(buf *CellBuffer, shape *model.Shape) {
 
 // renderBody draws the fill, content and border of a shape at its own position.
 func (r *Renderer) renderBody(buf *CellBuffer, shape *model.Shape, selected bool) {
+	if shape.Type == model.ShapeFreehand {
+		// A freehand drawing has no border, fill or text: its body IS its
+		// cells. Shadows and exports get the drawing through this same path.
+		r.renderFreehandBody(buf, shape, selected)
+		return
+	}
 	if shape.Width <= 0 || shape.Height <= 0 {
 		return
 	}
@@ -156,6 +164,32 @@ func (r *Renderer) renderBody(buf *CellBuffer, shape *model.Shape, selected bool
 	r.renderFill(buf, shape)
 	r.renderContent(buf, shape, contentFG)
 	r.renderBorder(buf, shape, borderFG)
+}
+
+// renderFreehandBody draws a freehand drawing object: every cell it carries at
+// its offset from the shape's position. A cell keeps its own colors; one with
+// no color of its falls back to the shape's, so the inspector's color rows
+// reach cells drawn with the terminal default. A selected drawing is
+// highlighted in the selection colour, like every other shape's border.
+func (r *Renderer) renderFreehandBody(buf *CellBuffer, shape *model.Shape, selected bool) {
+	fg, bg := shape.FGColor, shape.BGColor
+	if selected {
+		fg = ColorSelected
+	}
+	for _, c := range shape.Freehand {
+		cfg, cbg := c.FG, c.BG
+		if cfg == "" {
+			cfg = fg
+		}
+		if cbg == "" {
+			cbg = bg
+		}
+		rn := c.Rune
+		if rn == 0 {
+			rn = BlankRune
+		}
+		buf.Set(shape.X+c.DX, shape.Y+c.DY, Cell{Rune: rn, FGColor: cfg, BGColor: cbg})
+	}
 }
 
 // renderFill paints the interior of the shape with its fill character and

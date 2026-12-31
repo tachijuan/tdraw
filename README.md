@@ -48,11 +48,12 @@ the connector panel of the object inspector:
 3. **Open the connector panel**: press `s`. A panel opens beside the line
    listing its line style, arrow heads, router and **label** (row 4), plus a
    delete row.
-4. **Type the label**: move to the label row (↓) and press Enter. The row
-   becomes an inline text field with a block caret; type the label (arrows
-   move the caret, backspace deletes). Enter or Esc applies it — Esc
-   confirms the edit rather than cancelling, so the panel stays open and the
-   label renders on the route immediately.
+4. **Type the label**: move to the label row (↓, or click it with the mouse
+   — a click inside the panel moves the cursor to the row under it) and
+   press Enter. The row becomes an inline text field with a block caret;
+   type the label (arrows move the caret, backspace deletes). Enter or Esc
+   applies it — Esc confirms the edit rather than cancelling, so the panel
+   stays open and the label renders on the route immediately.
 5. **Edit or clear later**: select the line again, press `s`, re-enter the
    label row; an empty buffer applies as no label. Every applied label is a
    single undo step (`Ctrl+Z` walks it back).
@@ -145,7 +146,9 @@ go test ./...
 | `t` | Text | `w` | Diamond |
 | `p` | Pencil | `o` | Circle |
 | `e` | Eraser | `l` | Parallelogram |
-| `g` | Figlet | `?` | Help overlay |
+| `g` | Figlet | `u` | Subroutine |
+| `k` | Cylinder | `x` | Hexagon |
+| `z` | Trapezoid | `?` | Help overlay |
 
 ### Select Mode
 - **Drag** — move shape(s); **drag corner handle** — resize
@@ -157,7 +160,13 @@ go test ./...
 - **`[` / `]`** — send to back / bring to front
 - **`b` / `h`** — cycle border style / toggle shadow on the selection
 - **`Del`** — delete selection
-- **`Shift+G` / `Shift+U`** — group / ungroup; **`Shift+F`** — focus mode
+- **`Shift+G` / `Shift+U`** — group / ungroup
+- **`Shift+F`** — focus mode: hides every shape outside the selection (group
+  members of a selected shape stay visible), along with the connectors and
+  labels that touch a hidden shape; press again to restore everything
+- **Object inspector (`s`)** — click a row to move the cursor to it, drag its
+  title row to move the panel (or `m` for move mode); Enter on a row it does
+  not act on, or a click outside the panel, closes it
 
 ### Files & Editing
 - `Ctrl+S` / `Ctrl+O` / `Ctrl+E` — save / open / export (modal prompts; arrow
@@ -172,7 +181,12 @@ go test ./...
 ### Freehand Tools
 - `,` / `.` — step the drawing character toward the denser / lighter end of the
   cycle `█ ▓ ▒ ░ # * = ~ .` (it wraps at both ends); the status bar names the
-  selected character and its place in the cycle
+  selected character and its place in the cycle. The keys work from any tool,
+  not just the pencil and fill: both freehand tools step together
+- Lasso (or click) pencil marks with the select tool and they become a
+  **drawing object**: it moves, groups, deletes and casts a shadow like any
+  other shape, and the object inspector (`s`) edits the character its cells
+  are drawn with
 - Click a shape with fill to paint its interior; click empty canvas to flood the
   area around the pointer, which stops at shape outlines
 

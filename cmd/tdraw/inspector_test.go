@@ -545,7 +545,8 @@ func TestConnectorInspectorEditsStyleArrowsRouterLabelAndDelete(t *testing.T) {
 }
 
 // TestConnectorInspectorClosesOnEscAndMouseClick verifies the connector panel
-// is dismissed by Esc and by a mouse press anywhere, like the shape panel.
+// is dismissed by Esc and by a mouse press outside the panel (click-out to
+// close), like the shape panel.
 func TestConnectorInspectorClosesOnEscAndMouseClick(t *testing.T) {
 	m, c := newConnectorApp(t)
 
@@ -556,9 +557,11 @@ func TestConnectorInspectorClosesOnEscAndMouseClick(t *testing.T) {
 	}
 
 	m = openConnInspector(t, m)
-	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 40, 12)
+	// The panel opens beside the line it edits, to the right of the endpoint
+	// box; a press well left of it is outside the panel.
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 5, 12)
 	if m.insp != nil {
-		t.Fatal("a mouse press did not dismiss the connector panel")
+		t.Fatal("a mouse press outside the panel did not dismiss the connector panel")
 	}
 	// The connector itself survived the click that closed the panel.
 	if m.doc.GetConnector(c.ID) == nil {
@@ -731,6 +734,104 @@ func TestInspectorMoveModeSlidesAndClampsThePanel(t *testing.T) {
 	m = sendKey(t, m, "esc")
 	if m.insp != nil {
 		t.Fatal("esc did not close the panel while in move mode")
+	}
+}
+
+// TestInspectorMouseClickSelectsRow verifies that a press inside the open
+// panel moves the cursor to the property row under it and leaves the panel
+// open, while a press outside still dismisses it (click-out to close).
+func TestInspectorMouseClickSelectsRow(t *testing.T) {
+	s := testRect(5, 5, 10, 4)
+	m := newShapeApp(t, s)
+	m = openInspector(t, m)
+
+	block := m.inspectorBlock()
+	px, py := m.inspectorPosition(block)
+
+	// Move the cursor off row 0 so a click on a later row visibly moves it.
+	m = sendKey(t, m, "down")
+	m = sendKey(t, m, "down")
+	if m.insp.row != 2 {
+		t.Fatalf("cursor on row %d, want 2", m.insp.row)
+	}
+
+	// Find the block line that draws row 1 (the border): the row map is
+	// indexed by content line, and the modal's top border sits above it.
+	_, rowOf := m.inspectorBlockMapped()
+	line := -1
+	for i, r := range rowOf {
+		if r == 1 {
+			line = i + 1
+			break
+		}
+	}
+	if line < 0 {
+		t.Fatal("the border row is not drawn on screen")
+	}
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, px+5, py+line+1)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, px+5, py+line+1)
+	if m.insp == nil {
+		t.Fatal("a click inside the panel dismissed it")
+	}
+	if m.insp.row != 1 {
+		t.Fatalf("clicking the border row moved the cursor to %d, want 1", m.insp.row)
+	}
+
+	// A click outside the panel still dismisses it.
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 1, 1)
+	if m.insp != nil {
+		t.Fatal("a click outside the panel did not dismiss it")
+	}
+}
+
+// TestInspectorMouseTitleDragMovesPanel verifies that pressing the panel's
+// title row starts a drag, that motion then moves the panel 1:1 with the
+// pointer clamped into the canvas, and that the release ends the drag.
+func TestInspectorMouseTitleDragMovesPanel(t *testing.T) {
+	m := newApp(t)
+	m.winW, m.winH = 200, 40
+	w, h := m.canvasSize()
+	m.cv.SetViewportSize(w, h)
+	m.doc.AddShape(testRect(5, 5, 10, 4))
+	m.sel.SetSelected(m.doc.Shapes[0].ID)
+	m = openInspector(t, m)
+
+	block := m.inspectorBlock()
+	px, py := m.inspectorPosition(block)
+
+	// Press the title row (block line 1, one row below the canvas origin the
+	// panel is composited at, i.e. screen row py+2 with the one-row header).
+	// The grab lands 10 columns into the title and 1 row below its top.
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, px+10, py+2)
+	if !m.insp.dragging {
+		t.Fatal("pressing the title row did not start a drag")
+	}
+	// Dragging the pointer to canvas (px+15, py-2) puts the grabbed point —
+	// 10 columns in, 1 row down — at (px+5, py-3): the panel follows 1:1.
+	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, px+15, py-1)
+	if m.insp.x != px+5 || m.insp.y != py-3 {
+		t.Fatalf("the panel moved to (%d,%d), want (%d,%d)", m.insp.x, m.insp.y, px+5, py-3)
+	}
+
+	// The release ends the drag: motion no longer follows the pointer.
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, px+15, py-1)
+	if m.insp.dragging {
+		t.Fatal("the release did not end the drag")
+	}
+	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, px+40, py+10)
+	if m.insp.x != px+5 || m.insp.y != py-3 {
+		t.Fatalf("the panel kept following the pointer after the release: (%d,%d)", m.insp.x, m.insp.y)
+	}
+
+	// The drag is clamped into the canvas: dragging far past the right edge
+	// pins the panel against it. The press lands on the moved panel's title
+	// row, one row below its new canvas origin py-3+1.
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, px+15, py-1)
+	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, px+500, py-1)
+	cw, _ := m.canvasSize()
+	bw, _ := inspectorBlockSize(block)
+	if m.insp.x != cw-bw {
+		t.Fatalf("the panel slid past the right edge: x = %d, want %d", m.insp.x, cw-bw)
 	}
 }
 

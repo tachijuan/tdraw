@@ -59,8 +59,9 @@ func TestRenderShapeWithoutShadowHasNoShadowCells(t *testing.T) {
 	}
 }
 
-// In RenderDocument every shadow is drawn before any shape body, so a shape's
-// body always wins over a shadow that falls underneath it.
+// A shadow's own body always wins over it, and a higher shape wins over a lower
+// shape's shadow: a's shadow is drawn immediately before a's body (so the body
+// covers it) and b draws after it, so b's border and fill overwrite it.
 func TestRenderDocumentShadowCompositesUnderShapes(t *testing.T) {
 	a := model.NewShape(model.ShapeRect, 0, 0, 5, 3)
 	a.Shadow = true
@@ -89,6 +90,54 @@ func TestRenderDocumentShadowCompositesUnderShapes(t *testing.T) {
 	c, _ = buf.Get(1, 3)
 	if c.Rune != '└' || c.FGColor != ColorShadow {
 		t.Errorf("cell (1,3) = %q/%q, want shadow '└' in %s", c.Rune, c.FGColor, ColorShadow)
+	}
+}
+
+// A shadow lands ON the object below its shape: b (drawn later, higher in Z)
+// casts a shadow over a's border and fill cells, while b's own body still wins
+// over the part of the shadow that falls under it.
+func TestRenderDocumentShadowPaintsOverLowerShapes(t *testing.T) {
+	// a is the plain shape underneath; b overlaps its top-left corner and
+	// carries the shadow. Both are added a-first so a draws first in Z order.
+	a := model.NewShape(model.ShapeRect, 6, 2, 5, 3)
+	b := model.NewShape(model.ShapeRect, 4, 0, 5, 3)
+	b.Shadow = true
+
+	doc := model.NewDocument()
+	doc.AddShape(a)
+	doc.AddShape(b)
+
+	buf := NewCellBuffer(14, 8)
+	NewRenderer().RenderDocument(buf, doc, nil)
+
+	// b's bottom edge casts one cell down: (6,3) and (7,3) hold a's middle-row
+	// cells (its left border '│' and a filled interior cell), and the shadow
+	// must paint over them instead of hiding under a.
+	for _, p := range [][2]int{{6, 3}, {7, 3}} {
+		c, _ := buf.Get(p[0], p[1])
+		if c.FGColor != ColorShadow {
+			t.Errorf("cell (%d,%d) fg = %q, want the shadow over a: %s",
+				p[0], p[1], c.FGColor, buf.ToText())
+		}
+		if c.Rune != '─' {
+			t.Errorf("cell (%d,%d) rune = %q, want the shadow's '─': %s",
+				p[0], p[1], string(c.Rune), buf.ToText())
+		}
+	}
+
+	// The shadow still stays under its OWN body: (5,2) is inside b, where b's
+	// shadow cell would land, so b's interior covers it.
+	c, _ := buf.Get(5, 2)
+	if c.FGColor == ColorShadow {
+		t.Errorf("b's own body lost to its shadow at (5,2):\n%s", buf.ToText())
+	}
+
+	// And a below the shadow's reach keeps its own drawing: (7,4) is a's
+	// bottom border, one row past the shadow.
+	c, _ = buf.Get(7, 4)
+	if c.FGColor == ColorShadow || c.Rune != '─' {
+		t.Errorf("a's bottom border at (7,4) = %q/%q, want a's own '─':\n%s",
+			string(c.Rune), c.FGColor, buf.ToText())
 	}
 }
 

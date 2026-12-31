@@ -10,10 +10,10 @@ import (
 func newApp(t *testing.T) *appModel {
 	t.Helper()
 	m := initialModel()
-	// Wide enough that the tool bar stays on a single row, so the tests'
-	// hardcoded screen coordinates map to world coordinates with a one-row
-	// header offset.
-	m.winW, m.winH = 140, 24
+	// Wide enough that the tool bar — every registered tool's label included —
+	// stays on a single row, so the tests' hardcoded screen coordinates map to
+	// world coordinates with a one-row header offset.
+	m.winW, m.winH = 200, 24
 	w, h := m.canvasSize()
 	m.cv.SetViewportSize(w, h)
 	return m

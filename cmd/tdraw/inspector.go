@@ -9,6 +9,7 @@ import (
 
 	"github.com/juan/tdraw/internal/figlet"
 	"github.com/juan/tdraw/internal/model"
+	"github.com/juan/tdraw/internal/tools"
 )
 
 // The object inspector is a Monodraw-style modal for the selected object: for
@@ -26,7 +27,9 @@ import (
 //
 // The panel is composited at an explicit position rather than centred, so it
 // never covers the object being edited: it opens beside the object and "m"
-// puts it in move mode, where the arrow keys slide it around the canvas.
+// puts it in move mode, where the arrow keys slide it around the canvas — or
+// its title row is dragged with the mouse (a click inside the panel moves the
+// cursor to the row under it, a click outside dismisses it).
 
 // inspectorState is the open object inspector: the object it edits (exactly one
 // of shapeID and connID), which property row the cursor sits on, and where the
@@ -44,6 +47,12 @@ type inspectorState struct {
 	// moving is true while the arrow keys slide the panel instead of adjusting
 	// the row under the cursor; "m" toggles it.
 	moving bool
+	// dragging is true while the mouse holds the panel's title row: the panel
+	// then follows the pointer 1:1 (see inspectorMousePress/Motion). dragDX and
+	// dragDY are the offset of the grab point from the panel's top-left, so the
+	// panel keeps the same grip while it moves.
+	dragging       bool
+	dragDX, dragDY int
 
 	// labelEdit is true while the connector's label is being typed: labelBuf
 	// holds it as runes and labelCaret the insertion point in it.
@@ -117,6 +126,10 @@ const (
 	inspRowRouter
 	inspRowLabel
 	inspRowDelete
+
+	// inspRowDrawChar is the freehand drawing panel's character row: it steps
+	// the drawing's cells through the "," / "." cycle (tools.DrawChars).
+	inspRowDrawChar
 )
 
 // inspectorRow is one editable line of the inspector.
@@ -300,10 +313,71 @@ func (m *appModel) nudgeInspector(dx, dy int) {
 	if m.insp == nil {
 		return
 	}
+	m.moveInspectorTo(m.insp.x+dx, m.insp.y+dy)
+}
+
+// moveInspectorTo places the panel's top-left at the canvas coordinates (x, y),
+// clamped into the canvas: the shared positioning primitive behind move mode's
+// nudges and the mouse drag of the title row, neither of which may lose the
+// panel off screen.
+func (m *appModel) moveInspectorTo(x, y int) {
+	if m.insp == nil {
+		return
+	}
 	cw, ch := m.canvasSize()
 	bw, bh := inspectorBlockSize(m.inspectorBlock())
-	m.insp.x = max(0, min(m.insp.x+dx, cw-bw))
-	m.insp.y = max(0, min(m.insp.y+dy, ch-bh))
+	m.insp.x = max(0, min(x, cw-bw))
+	m.insp.y = max(0, min(y, ch-bh))
+}
+
+// inspectorMousePress handles a mouse press while the panel is open. A press
+// inside the panel either grabs its title row — the title and the border above
+// it — to start dragging the panel, or moves the cursor to the property row
+// under it; a press anywhere outside dismisses the panel (click-out to close).
+// The coordinates are canvas-local, the same space the panel is composited in.
+func (m *appModel) inspectorMousePress(sx, sy int, button tea.MouseButton) {
+	block := m.inspectorBlock()
+	px, py := m.inspectorPosition(block)
+	bw, bh := inspectorBlockSize(block)
+	if sx < px || sx >= px+bw || sy < py || sy >= py+bh {
+		m.closeInspector()
+		m.err = ""
+		return
+	}
+	if button != tea.MouseButtonLeft {
+		return
+	}
+	lx, ly := sx-px, sy-py
+	if ly <= 1 {
+		// The title row: remember where the panel was grabbed so the drag that
+		// follows moves it 1:1 with the pointer.
+		m.insp.dragging = true
+		m.insp.dragDX, m.insp.dragDY = lx, ly
+		return
+	}
+	// A press on a property row selects it: the cursor moves to the row under
+	// the mouse and the panel stays open.
+	if r := m.inspectorRowAtLine(ly); r >= 0 {
+		m.insp.row = r
+	}
+}
+
+// inspectorMouseMotion drags the panel while its title row is held: the panel
+// follows the pointer 1:1, clamped into the canvas. Motion without an armed
+// drag is ignored, so a stray drag behind the open panel cannot move the shape
+// being edited.
+func (m *appModel) inspectorMouseMotion(sx, sy int) {
+	if m.insp == nil || !m.insp.dragging {
+		return
+	}
+	m.moveInspectorTo(sx-m.insp.dragDX, sy-m.insp.dragDY)
+}
+
+// inspectorMouseRelease ends a title drag.
+func (m *appModel) inspectorMouseRelease() {
+	if m.insp != nil {
+		m.insp.dragging = false
+	}
 }
 
 // inspectorPosition clamps the panel's stored position into the current canvas
@@ -322,6 +396,9 @@ func (m *appModel) inspectorPosition(block string) (int, int) {
 // rows, the four per-side connection-point rows, and — when the shape is a
 // FIGlet banner — one row per available font.
 func (m *appModel) inspectorRows(s *model.Shape) []inspectorRow {
+	if s.Type == model.ShapeFreehand {
+		return m.inspectorDrawingRows(s)
+	}
 	rows := []inspectorRow{
 		{kind: inspRowFill, label: "fill", value: fmt.Sprintf("%q", string(s.FillChar))},
 		{kind: inspRowBorder, label: "border", value: s.BorderStyle.String()},
@@ -351,6 +428,30 @@ func (m *appModel) inspectorRows(s *model.Shape) []inspectorRow {
 	return rows
 }
 
+// inspectorDrawingRows builds the panel of a freehand drawing object: the
+// character its cells are drawn with (stepped through the same "," / "." cycle
+// the pencil uses), the two colour rows — the renderer lets cells without a
+// colour of their own fall back to the shape's — and the shadow flag. A
+// drawing has no border, fill or text, so those rows are not offered; its
+// connection points are, like every other shape's.
+func (m *appModel) inspectorDrawingRows(s *model.Shape) []inspectorRow {
+	rows := []inspectorRow{
+		{kind: inspRowDrawChar, label: "draw char", value: string(s.FreehandChar())},
+		{kind: inspRowFG, label: "fg colour", value: colorLabel(s.FGColor)},
+		{kind: inspRowBG, label: "bg colour", value: colorLabel(s.BGColor)},
+		{kind: inspRowShadow, label: "shadow", value: onOff(s.Shadow)},
+	}
+	for _, side := range []model.Side{model.SideTop, model.SideRight, model.SideBottom, model.SideLeft} {
+		rows = append(rows, inspectorRow{
+			kind:  inspRowPoints,
+			side:  side,
+			label: side.String(),
+			value: fmt.Sprintf("%d", s.SidePointCount(side)),
+		})
+	}
+	return rows
+}
+
 // colorLabel renders an ANSI colour index for the inspector, marking the empty
 // string as the terminal default.
 func colorLabel(idx string) string {
@@ -371,10 +472,11 @@ func onOff(b bool) string {
 // handleInspectorKey processes keys while the object inspector is open. It is
 // modal: every key belongs to it. Up/Down (and Tab) move the cursor,
 // PageUp/PageDown move it a page of font rows at a time, Left/Right adjust the
-// row under it, Enter applies the row (picking a font, typing a connector's
-// label, deleting the connector), "m" puts the panel in move mode where the
-// arrow keys slide it around the canvas instead, and Esc closes. Undo and redo
-// pass through to the history so the inspector's own edits can be walked back
+// row under it, Enter applies the row it acts on (picking a font, typing a
+// connector's label, deleting the connector) and dismisses the panel on a row
+// it does not act on, "m" puts the panel in move mode where the arrow keys
+// slide it around the canvas instead, and Esc closes. Undo and redo pass
+// through to the history so the inspector's own edits can be walked back
 // without closing it.
 func (m *appModel) handleInspectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
@@ -495,6 +597,12 @@ func (m *appModel) handleInspectorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.beginInspectorLabelEdit()
 		case inspRowDelete:
 			m.deleteInspectedConnector()
+		default:
+			// Enter on a row it does not act on — the cycle rows and the
+			// connection-point counts, which the arrow keys adjust — dismisses
+			// the panel like Esc: there is nothing left for Enter to apply.
+			m.closeInspector()
+			m.err = ""
 		}
 		return m, nil
 	}
@@ -684,6 +792,13 @@ func (m *appModel) inspectorAdjust(r inspectorRow, dir int) {
 		}
 	case inspRowFont:
 		m.applyFigletFont(s, r.font)
+	case inspRowDrawChar:
+		// The drawing's character steps through the same cycle the "," / "."
+		// keys drive, so the inspector and the pencil agree on what the cycle
+		// is. Every cell of the drawing follows; its colors stay put.
+		i := cycleIndexRune(s.FreehandChar(), tools.DrawChars, dir)
+		s.SetFreehandChar(tools.DrawChars[i])
+		m.err = fmt.Sprintf("draw char: %s", string(s.FreehandChar()))
 	}
 	m.doc.Dirty = true
 }
@@ -886,12 +1001,24 @@ func shortID(id string) string {
 // closed or the object it edits is gone. It is composited over the canvas at
 // the panel's own position (see inspectorPosition), not centred.
 func (m *appModel) inspectorBlock() string {
+	block, _ := m.inspectorBlockMapped()
+	return block
+}
+
+// inspectorBlockMapped renders the open inspector exactly like inspectorBlock
+// and, besides, returns the block's row map: rowOf[i] is the index of the
+// inspector row drawn on content line i of the block (the lines below the
+// modal's top border), or -1 for chrome — the title, separators, group
+// headers, the overflow hints and the key footer. The mouse handler turns a
+// click inside the panel into the row under the cursor with it (see
+// inspectorRowAtLine).
+func (m *appModel) inspectorBlockMapped() (string, []int) {
 	if m.insp != nil && m.insp.connID != "" {
-		return m.inspectorConnBlock()
+		return m.inspectorConnBlockMapped()
 	}
 	s := m.inspectorShape()
 	if s == nil {
-		return ""
+		return "", nil
 	}
 	rows := m.inspectorRows(s)
 	row := m.insp.row
@@ -904,6 +1031,9 @@ func (m *appModel) inspectorBlock() string {
 	// with hint rows counting the fonts hidden above and below. The property
 	// rows above the list are always drawn.
 	fontStart, fontEnd := -1, len(rows)
+	// pointsHeaderDone marks the group header of the connection-point rows as
+	// drawn; the rows' index depends on the shape kind (see inspectorDrawingRows).
+	pointsHeaderDone := false
 	for i, r := range rows {
 		if r.kind == inspRowFont {
 			fontStart = i
@@ -926,7 +1056,9 @@ func (m *appModel) inspectorBlock() string {
 		s.Type, s.Width, s.Height, s.X, s.Y)
 
 	lines := []string{modalTitleSty.Render(padModalRight(" "+title, modalInnerWidth))}
+	rowOf := []int{-1} // the title is chrome
 	lines = append(lines, inspectorHintRow(strings.Repeat("─", modalInnerWidth-1)))
+	rowOf = append(rowOf, -1) // the separator is chrome
 
 	for i, r := range rows {
 		if r.kind == inspRowFont && (i < fontFirst || i >= fontLast) {
@@ -936,10 +1068,14 @@ func (m *appModel) inspectorBlock() string {
 		label := r.label
 		value := r.value
 		if r.kind == inspRowPoints {
-			// A group header introduces the four per-side count rows.
-			if i == 6 {
+			// A group header introduces the four per-side count rows. It goes
+			// before the first of them, whatever index that is: a drawing's
+			// panel carries fewer property rows than a boxed shape's.
+			if !pointsHeaderDone {
 				lines = append(lines, inspectorHintRow(
 					" connection points (connector tool attaches here)"))
+				rowOf = append(rowOf, -1)
+				pointsHeaderDone = true
 			}
 			label = "  " + label
 		}
@@ -950,6 +1086,7 @@ func (m *appModel) inspectorBlock() string {
 				if fontFirst > fontStart {
 					lines = append(lines, inspectorHintRow(
 						fmt.Sprintf("↑ %d more font%s", fontFirst-fontStart, plural(fontFirst-fontStart))))
+					rowOf = append(rowOf, -1)
 				}
 				header := " figlet font (enter regenerates the banner)"
 				if fontEnd-fontStart > page {
@@ -957,6 +1094,7 @@ func (m *appModel) inspectorBlock() string {
 						i-fontStart+1, fontLast-fontStart, fontEnd-fontStart)
 				}
 				lines = append(lines, inspectorHintRow(header))
+				rowOf = append(rowOf, -1)
 			}
 			label = "  " + r.font.Name
 			if r.value == "on" {
@@ -966,26 +1104,45 @@ func (m *appModel) inspectorBlock() string {
 			}
 		}
 		lines = append(lines, inspectorPropertyRow(cursor, label, value))
+		rowOf = append(rowOf, i)
 	}
 
 	if fontStart >= 0 && fontLast < fontEnd {
 		lines = append(lines, inspectorHintRow(
 			fmt.Sprintf("↓ %d more font%s (pgdn pages)", fontEnd-fontLast, plural(fontEnd-fontLast))))
+		rowOf = append(rowOf, -1)
 	}
 
-	lines = append(lines, inspectorFooter(m.insp.moving,
-		" ↑↓ row · pgup/pgdn page · ←→ adjust · enter pick ")...)
+	footer := inspectorFooter(m.insp.moving,
+		" ↑↓ row · pgup/pgdn page · ←→ adjust · enter pick/close ")
+	lines = append(lines, footer...)
+	for range footer {
+		rowOf = append(rowOf, -1)
+	}
 
-	return modalStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+	return modalStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...)), rowOf
 }
 
-// inspectorConnBlock renders the connector panel: the line's endpoints as a
-// read-only row, then its editable properties — line style, the arrow head on
-// each end, the router and the label — and its removal.
-func (m *appModel) inspectorConnBlock() string {
+// inspectorRowAtLine returns the inspector row drawn on block line n — the
+// block as composited, counting the modal's top border as line 0 — or -1 when
+// that line is chrome (borders, title, separators, group headers, overflow
+// hints, footer) or falls outside the panel.
+func (m *appModel) inspectorRowAtLine(n int) int {
+	_, rowOf := m.inspectorBlockMapped()
+	if n < 1 || n-1 >= len(rowOf) {
+		return -1
+	}
+	return rowOf[n-1]
+}
+
+// inspectorConnBlockMapped renders the connector panel like inspectorBlockMapped
+// renders the shape panel: the line's endpoints as a read-only row, then its
+// editable properties — line style, the arrow head on each end, the router and
+// the label — and its removal, plus the block's row map.
+func (m *appModel) inspectorConnBlockMapped() (string, []int) {
 	c := m.inspectorConnector()
 	if c == nil {
-		return ""
+		return "", nil
 	}
 	rows := m.inspectorConnRows(c)
 	row := m.insp.row
@@ -995,18 +1152,26 @@ func (m *appModel) inspectorConnBlock() string {
 
 	title := " Inspector — connector "
 	lines := []string{modalTitleSty.Render(padModalRight(" "+title, modalInnerWidth))}
+	rowOf := []int{-1} // the title is chrome
 	lines = append(lines, inspectorHintRow(strings.Repeat("─", modalInnerWidth-1)))
+	rowOf = append(rowOf, -1) // the separator is chrome
 	// Which two shapes the line joins and how many detours it is forced through:
 	// the endpoints are re-attached by dragging, not edited here.
 	lines = append(lines, inspectorHintRow(fmt.Sprintf(" %s → %s · %d waypoint%s",
 		shortID(c.FromShape), shortID(c.ToShape), len(c.Waypoints), plural(len(c.Waypoints)))))
+	rowOf = append(rowOf, -1) // the endpoint row is read-only chrome
 
 	for i, r := range rows {
 		lines = append(lines, inspectorPropertyRow(i == row, r.label, r.value))
+		rowOf = append(rowOf, i)
 	}
 
-	lines = append(lines, inspectorFooter(m.insp.moving,
-		" ↑↓ row · ←→ adjust · enter edit label / delete ")...)
+	footer := inspectorFooter(m.insp.moving,
+		" ↑↓ row · ←→ adjust · enter edit label / delete ")
+	lines = append(lines, footer...)
+	for range footer {
+		rowOf = append(rowOf, -1)
+	}
 
-	return modalStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+	return modalStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...)), rowOf
 }

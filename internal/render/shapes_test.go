@@ -310,7 +310,12 @@ func TestRenderShapeShadow(t *testing.T) {
 	}
 }
 
-func TestRenderShapeShadowDoesNotOverdrawExistingContent(t *testing.T) {
+// A shadow paints over whatever is already in the buffer: callers draw it
+// immediately before the shape's own body, so the body still wins over the part
+// of the shadow under it, but content drawn BEFORE the shape (a lower-Z shape,
+// the freehand layer) loses to the shadow — that is what makes a shadow fall
+// on the objects below its shape.
+func TestRenderShapeShadowPaintsOverExistingContent(t *testing.T) {
 	s := model.NewShape(model.ShapeRect, 0, 0, 3, 3)
 	s.Shadow = true
 
@@ -318,8 +323,18 @@ func TestRenderShapeShadowDoesNotOverdrawExistingContent(t *testing.T) {
 	buf.At(3, 3, 'X') // outside the box, where the shadow would land
 	NewRenderer().RenderShape(buf, s, false)
 
-	if c, _ := buf.Get(3, 3); c.Rune != 'X' {
-		t.Errorf("shadow overwrote existing cell with %q", c.Rune)
+	if c, _ := buf.Get(3, 3); c.Rune == 'X' {
+		t.Errorf("the shadow hid under the existing cell; want it painted over:\n%s", buf.ToText())
+	}
+	if c, _ := buf.Get(3, 3); c.FGColor != ColorShadow {
+		t.Errorf("cell (3,3) fg = %q, want the shadow color", c.FGColor)
+	}
+	// The shape's own body still wins over its shadow where they overlap: the
+	// left edge's '│' at (0,1) casts a shadow onto (1,2), which is the box's
+	// own bottom edge — the body is drawn after the shadow and must cover it.
+	if c, _ := buf.Get(1, 2); c.Rune != '─' || c.FGColor == ColorShadow {
+		t.Errorf("the shape's body lost to its own shadow at (1,2): %q/%q\n%s",
+			string(c.Rune), c.FGColor, buf.ToText())
 	}
 }
 

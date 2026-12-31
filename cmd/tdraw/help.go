@@ -113,11 +113,11 @@ func (h *HelpOverlay) Render() string {
 		{"dbl-click ln", "add waypoint"},
 		{"a", "cycle arrows"},
 		{"s", "inspector"},
-		{"s→4→ent", "add label"},
+		{"s→lbl→ent", "label line"},
 		{"m in insp", "move panel"},
 		{"del", "delete"},
 		{"sh+G/sh+U", "group"},
-		{"sh+F", "focus mode"},
+		{"sh+F", "hide the rest"},
 		{"[ / ]", "back/front"},
 	}) + helpColumn("Files", []entry{
 		{"ctrl+s", "save"},

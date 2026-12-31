@@ -151,7 +151,7 @@ func TestHelpOverlayDocumentsConnectorLabels(t *testing.T) {
 	h := NewHelpOverlay()
 	h.Toggle()
 	out := h.Render()
-	for _, want := range []string{"click line", "inspector", "add label", "s→4→ent"} {
+	for _, want := range []string{"click line", "inspector", "label line", "s→lbl→ent"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help overlay is missing the label documentation %q:\n%s", want, out)
 		}

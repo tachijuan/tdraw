@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/juan/tdraw/internal/canvas"
 	"github.com/juan/tdraw/internal/connector"
+	"github.com/juan/tdraw/internal/figlet"
 	"github.com/juan/tdraw/internal/fileio"
 	"github.com/juan/tdraw/internal/history"
 	"github.com/juan/tdraw/internal/mermaid"
@@ -79,6 +80,10 @@ type appModel struct {
 	diamond       *tools.DiamondTool
 	circle        *tools.CircleTool
 	parallelogram *tools.ParallelogramTool
+	subroutine    *tools.SubroutineTool
+	cylinder      *tools.CylinderTool
+	hexagon       *tools.HexagonTool
+	trapezoid     *tools.TrapezoidTool
 	figlet        *tools.FigletTool
 	history       *history.History
 	help          *HelpOverlay
@@ -176,17 +181,23 @@ func initialModel() *appModel {
 		diamond:       tools.NewDiamondTool(),
 		circle:        tools.NewCircleTool(),
 		parallelogram: tools.NewParallelogramTool(),
+		subroutine:    tools.NewSubroutineTool(),
+		cylinder:      tools.NewCylinderTool(),
+		hexagon:       tools.NewHexagonTool(),
+		trapezoid:     tools.NewTrapezoidTool(),
 		figlet:        tools.NewFigletTool(),
 		history:       history.New(100),
 		help:          NewHelpOverlay(),
 	}
-	m.tm = tools.NewToolManager(m.sel, m.rect, m.text, m.pencil, m.eraser, m.fill, m.conn, m.diamond, m.circle, m.parallelogram, m.figlet)
+	m.tm = tools.NewToolManager(m.sel, m.rect, m.text, m.pencil, m.eraser, m.fill, m.conn, m.diamond, m.circle, m.parallelogram, m.subroutine, m.cylinder, m.hexagon, m.trapezoid, m.figlet)
 	m.cv = canvas.NewCanvas(doc, doc.Width, doc.Height)
 	// The freehand tools write into the canvas's cell layer, which the Tool
-	// interface does not carry, so bind them to it explicitly.
+	// interface does not carry, so bind them to it explicitly. The select tool
+	// reads the same layer: the lasso turns freehand marks into drawing objects
+	// (see internal/tools/drawing.go).
 	for _, t := range []interface {
 		SetCanvas(*canvas.Canvas)
-	}{m.pencil, m.eraser, m.fill} {
+	}{m.pencil, m.eraser, m.fill, m.sel} {
 		t.SetCanvas(m.cv)
 	}
 	m.tm.SetActive(m.sel.Key(), doc)
@@ -285,11 +296,27 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.err = ""
 			return m, nil
 		}
+		// The edit target is remembered before the key runs: ending the edit
+		// clears the tool's state, and the hand-off below still needs it.
+		st := m.text.State()
 		m.text.HandleKey(key, m.doc)
 		// Ending the edit closes the transaction that opened with it, so the
 		// whole editing session is one undo step.
 		if !m.text.Editing() {
 			m.commitTransaction()
+			// A text box the tool created itself is finished the moment the
+			// edit ends: hand it to the select tool, the same pattern every
+			// other creation tool follows. Boxes opened by double-clicking an
+			// existing shape keep the text tool active, as they always have.
+			if st.CreatedByTool && st.ShapeID != "" {
+				if s := m.doc.GetShape(st.ShapeID); s != nil {
+					m.handOffToSelect(s)
+				} else {
+					// The empty box was discarded on exit; there is nothing
+					// to select, but the creation gesture is still over.
+					m.tm.SetActive(m.sel.Key(), m.doc)
+				}
+			}
 		}
 		m.err = ""
 		return m, nil
@@ -314,7 +341,8 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// The object inspector is modal too: while it is open every key belongs to
-	// it (arrows move, left/right adjust, enter picks a font, esc closes).
+	// it (arrows move, left/right adjust, enter picks a font or closes the
+	// panel, esc closes).
 	if m.insp != nil {
 		return m.handleInspectorKey(msg)
 	}
@@ -387,6 +415,32 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+	}
+
+	// "," and "." step the freehand drawing character (see tools.DrawChars).
+	// They are global rather than tool-local keys: every creation tool hands
+	// back to select when its gesture finishes, so a press most often lands
+	// while select is active, and a key that only answered on the pencil and
+	// fill tools read as disconnected from the rest of the app. Both freehand
+	// tools step together, so the pick follows the user to whichever one they
+	// switch to next, and the status line names the character under the
+	// active tool's role. Text fields and dialogs above own these keys while
+	// they are open (typing a "." in a text box is a ".", not a cycle).
+	if (key == "," || key == ".") && !m.confirmQuit {
+		dir := 1
+		if key == "," {
+			dir = -1
+		}
+		m.pencil.CycleChar(dir)
+		m.fill.CycleChar(dir)
+		label := "draw"
+		char, _, _ := m.pencil.Style()
+		if _, ok := m.tm.Active().(*tools.FillTool); ok {
+			label = "fill"
+			char, _, _ = m.fill.Style()
+		}
+		m.err = tools.DrawCharStatus(label, char)
+		return m, nil
 	}
 
 	switch key {
@@ -760,15 +814,23 @@ func (m *appModel) handleFigletKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "enter":
 		if m.figletBuf != "" {
+			wasEdit := m.figletEditID != ""
 			// Replacing an existing banner (double-click edit) removes the old
 			// shape first so the edit updates it in place.
-			if m.figletEditID != "" {
+			if wasEdit {
 				m.doc.RemoveShape(m.figletEditID)
 				m.figletEditID = ""
 			}
-			m.figlet.GenerateAt(m.figletBuf, m.figletX, m.figletY, m.doc)
+			banner := m.figlet.GenerateAt(m.figletBuf, m.figletX, m.figletY, m.doc)
 			m.cv.EnsureSize()
 			m.err = fmt.Sprintf("Generated %q banner (font: %s)", m.figletBuf, ft.FontName())
+			// The creation gesture is complete: hand the banner to the select
+			// tool so it can be moved or resized right away, the same pattern
+			// the rectangle, diamond and circle tools follow. A double-click
+			// edit starts in select mode already, so it is left alone.
+			if !wasEdit && banner != nil {
+				m.handOffToSelect(banner)
+			}
 		} else {
 			m.err = "Figlet: nothing to generate"
 		}
@@ -882,13 +944,19 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// While the object inspector is open it owns the mouse: a press anywhere
-	// dismisses it (click-out to close) and motion is ignored, so a stray drag
-	// behind the dialog cannot move the shape being edited.
+	// While the object inspector is open it owns the mouse: a press inside the
+	// panel selects the row under the cursor or grabs its title row to drag the
+	// panel, and a press outside dismisses it (click-out to close). Motion only
+	// matters while the title is being dragged, so a stray drag behind the
+	// dialog cannot move the shape being edited.
 	if m.insp != nil {
-		if msg.Action == tea.MouseActionPress {
-			m.closeInspector()
-			m.err = ""
+		switch msg.Action {
+		case tea.MouseActionPress:
+			m.inspectorMousePress(sx, sy, msg.Button)
+		case tea.MouseActionMotion:
+			m.inspectorMouseMotion(sx, sy)
+		case tea.MouseActionRelease:
+			m.inspectorMouseRelease()
 		}
 		return m, nil
 	}
@@ -1011,6 +1079,18 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if s := m.parallelogram.TakeCreated(); s != nil {
 		m.handOffToSelect(s)
 	}
+	if s := m.subroutine.TakeCreated(); s != nil {
+		m.handOffToSelect(s)
+	}
+	if s := m.cylinder.TakeCreated(); s != nil {
+		m.handOffToSelect(s)
+	}
+	if s := m.hexagon.TakeCreated(); s != nil {
+		m.handOffToSelect(s)
+	}
+	if s := m.trapezoid.TakeCreated(); s != nil {
+		m.handOffToSelect(s)
+	}
 	return m, nil
 }
 
@@ -1105,12 +1185,20 @@ func (m *appModel) View() string {
 	// Grabbable connection points are marked under the connectors, so a line
 	// and its arrowhead are never hidden by a point marker.
 	m.paintConnectionPointHints(buf, shifted)
+	// Focus mode hides every shape outside the selection: the render copy also
+	// drops the connectors — and the labels riding them — that touch a hidden
+	// shape, so nothing floats over the empty canvas (see
+	// dropConnectorsAtHiddenShapes).
+	if m.sel.FocusMode() {
+		dropConnectorsAtHiddenShapes(shifted)
+	}
 	// Connectors are drawn on top of the shapes they link.
 	m.renderer.RenderConnectors(buf, shifted)
 	m.paintConnectorSelection(buf, shifted)
 	m.paintConnectorPreview(buf)
 	// Live preview of any shape tool's in-progress drag.
-	for _, p := range []*model.Shape{m.rect.Preview(), m.diamond.Preview(), m.circle.Preview(), m.parallelogram.Preview()} {
+	for _, p := range []*model.Shape{m.rect.Preview(), m.diamond.Preview(), m.circle.Preview(), m.parallelogram.Preview(),
+		m.subroutine.Preview(), m.cylinder.Preview(), m.hexagon.Preview(), m.trapezoid.Preview()} {
 		if p == nil {
 			continue
 		}
@@ -1380,6 +1468,8 @@ func (m *appModel) paintSelectionHandles(buf *render.CellBuffer, shifted *model.
 // paintMultiSelectionBox draws an animated dashed bounding box around all
 // selected shapes when more than one is selected. The dashes "march" around
 // the box using the antsOffset counter, which advances each animation tick.
+// The four corners carry a '+' instead of a dash fragment: fixed corner
+// anchors keep the box readable while its edges crawl.
 func (m *appModel) paintMultiSelectionBox(buf *render.CellBuffer, shifted *model.Document) {
 	ids := m.sel.SelectedIDs()
 	if len(ids) <= 1 {
@@ -1416,6 +1506,14 @@ func (m *appModel) paintMultiSelectionBox(buf *render.CellBuffer, shifted *model
 		return
 	}
 	m.renderer.RenderMarchingBox(buf, minX, minY, maxX, maxY, m.antsOffset)
+	// The corners are drawn over whatever dash fragment the animation happens
+	// to leave there, so they never blink out between frames.
+	corner := render.Cell{Rune: '+', FGColor: render.ColorSelectionHandle}
+	bx0, by0, bx1, by1 := minX-1, minY-1, maxX+1, maxY+1
+	buf.Set(bx0, by0, corner)
+	buf.Set(bx1, by0, corner)
+	buf.Set(bx0, by1, corner)
+	buf.Set(bx1, by1, corner)
 }
 
 // paintDragSelectRect draws the rubber-band rectangle while a drag-select is
@@ -1464,29 +1562,17 @@ func (m *appModel) paintDragSelectRect(buf *render.CellBuffer) {
 }
 
 // figletCaretColumn returns the banner column the composer's caret sits in:
-// text[:at] laid out one full cell per character, plus the letter spacing
-// between cells. A caret at the end of the text lands one column past the last
-// cell, which is where the next character would start. Before anything is typed
-// the caret sits at the start of the placeholder.
-func figletCaretColumn(text string, at int, placeholder bool, cellWidth int) int {
-	if cellWidth < 1 {
-		cellWidth = 1
-	}
+// the width the text before the caret already occupies, measured with the
+// font's real layout. The old estimate charged every character one cell plus
+// the letter spacing, which drifted further from the banner the more the font
+// kerned: the per-character advance widths vary, and an estimate that overshoots
+// pads the preview with blank columns to the right of the text. Before anything
+// is typed the caret sits at the start of the placeholder.
+func figletCaretColumn(text string, at int, placeholder bool, font *figlet.Font) int {
 	if placeholder {
 		at = 0
 	}
-	r := []rune(text)
-	at = clampCaret(at, len(r))
-	col := at * (cellWidth + 1)
-	// The last character carries no trailing spacing, so the caret never sits
-	// further right than the end of that cell.
-	if last := len(r)*(cellWidth+1) - 1; col > last {
-		col = last
-	}
-	if col < 0 {
-		col = 0
-	}
-	return col
+	return font.CaretColumn(text, at)
 }
 
 // paintFigletPreview draws a live preview of the banner being composed: a
@@ -1519,15 +1605,28 @@ func (m *appModel) paintFigletPreview(buf *render.CellBuffer) {
 		}
 	}
 
-	// The caret's column follows the composer's caret index. Every character of
-	// a banner covers one full cell (CellWidth columns) plus the letter spacing
-	// between cells, so index i starts at column i*(CellWidth+1) and the caret
-	// past the last character sits at the end of that character's cell.
-	caretCol := figletCaretColumn(previewText, m.figletCursor, placeholder, m.figlet.Font().CellWidth())
+	// The caret's column follows the composer's caret index, measured with the
+	// font's real layout: the width the text before the caret already occupies.
+	// The old per-character estimate overshot the kerned banner and padded the
+	// preview with blank columns to the right of the text.
+	caretCol := figletCaretColumn(previewText, m.figletCursor, placeholder, m.figlet.Font())
+	// The caret never sits past the banner's right edge: the layout's trailing
+	// separator columns are blank, and a caret beyond the ink would pad the
+	// preview with blank columns to the right of the text.
+	if caretCol > w {
+		caretCol = w
+	}
 	// The box has to be wide enough to hold the caret, or the caret would be
-	// drawn on the border (or past it).
+	// drawn on the border (or past it). With the real column this only ever
+	// widens the box by the caret's own cell — at most one column past the
+	// banner's right edge.
 	if w < caretCol+1 {
 		w = caretCol + 1
+	}
+	// A banner of nothing but spaces trims to zero columns; keep the box at
+	// least one column wide so the caret has a cell of its own.
+	if w < 1 {
+		w = 1
 	}
 
 	x0 := m.figletX - m.cv.ViewportX - 1
@@ -1629,10 +1728,10 @@ func (m *appModel) paintConnectorPreview(buf *render.CellBuffer) {
 }
 
 // paintConnectorSelection highlights the selected connector: its whole path is
-// redrawn in the selection colour, its endpoints and waypoints get grabbable
-// markers (an endpoint that carries an arrow head is marked by that head, so
-// the arrow state stays visible), and an endpoint drag shows where it would
-// re-attach.
+// redrawn in the selection colour with its label on top, its endpoints and
+// waypoints get grabbable markers (an endpoint that carries an arrow head is
+// marked by that head, so the arrow state stays visible), and an endpoint drag
+// shows where it would re-attach.
 func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *model.Document) {
 	conn := m.sel.GetConnector(m.doc)
 	if conn == nil {
@@ -1645,6 +1744,12 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 	// highlight away from the line it is highlighting.
 	if sc := shifted.GetConnector(conn.ID); sc != nil {
 		conn = sc
+	} else if m.sel.FocusMode() {
+		// Focus mode filtered the connector out of the render copy because an
+		// endpoint shape is hidden: the line and its highlight are gone with
+		// it, and the unshifted fallback above would draw from stale world
+		// coordinates.
+		return
 	}
 	// Redraw the routed path in the selection colour over the normal render,
 	// composited against the endpoint shapes' borders so the highlight keeps
@@ -1653,6 +1758,12 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 	if len(path) >= 2 {
 		m.renderer.RenderConnectorPathBetween(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, render.ColorSelected,
 			shifted.GetShape(conn.FromShape), shifted.GetShape(conn.ToShape))
+		// The repaint covers the cells the batch render's label pass drew the
+		// label on, so the label goes back on top here — in the selection
+		// colour, like the line it rides on — instead of vanishing while the
+		// connector is selected, or staying hidden after the label editor
+		// applies a new one while the connector stays selected.
+		m.renderer.RenderConnectorLabel(buf, path, conn.Label, render.ColorSelected)
 	}
 	// Endpoint drag: draw the live route from the fixed endpoint to the cursor
 	// (or its snap target) so the line follows the drag, like the connector
@@ -1773,6 +1884,26 @@ func viewportShifted(doc *model.Document, vx, vy int) *model.Document {
 		}
 	}
 	return d
+}
+
+// dropConnectorsAtHiddenShapes removes, in place, every connector of the
+// document that does not end on two visible shapes. Focus mode (Shift+F) hides
+// all shapes outside the selection; the renderer draws connectors regardless
+// of the Hidden flag, so without this pass the lines and the labels riding
+// them would keep floating over the canvas where their shapes used to be.
+// What survives is exactly the set focus mode promises: the connectors and
+// labels between the shapes that stay visible. The document handed in is the
+// per-frame render copy (see viewportShifted), so mutating it is safe.
+func dropConnectorsAtHiddenShapes(doc *model.Document) {
+	kept := doc.Connectors[:0]
+	for _, c := range doc.Connectors {
+		from, to := doc.GetShape(c.FromShape), doc.GetShape(c.ToShape)
+		if from == nil || to == nil || from.Hidden || to.Hidden {
+			continue
+		}
+		kept = append(kept, c)
+	}
+	doc.Connectors = kept
 }
 
 // toolBarSpan locates one tool bar segment in the wrapped tool bar: the
@@ -1931,9 +2062,9 @@ func (m *appModel) statusBar(cw int) string {
 		extra += fmt.Sprintf(" | conn %d waypoints", len(conn.Waypoints))
 	}
 	if m.insp != nil {
-		hint = "inspector: up/down row, left/right adjust, enter pick font, esc close"
+		hint = "inspector: up/down row, left/right adjust, enter pick/close, esc close"
 		if m.insp.connID != "" {
-			hint = "inspector: up/down row, left/right adjust, enter edit label/delete, esc close"
+			hint = "inspector: up/down row, left/right adjust, enter edit label/delete/close, esc close"
 		}
 		if m.insp.moving {
 			hint = "inspector: move mode — arrows slide the panel, m resumes editing"
@@ -1967,7 +2098,7 @@ func (m *appModel) statusBar(cw int) string {
 
 // version is the current release. It is shown by --version and by the help
 // overlay (which reads it from the app model).
-const version = "0.3.4"
+const version = "0.4.0"
 
 // usageText is the usage message printed for --help and for a bad command line.
 const usageText = `tdraw ` + version + ` - ASCII drawing TUI
