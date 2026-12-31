@@ -464,7 +464,7 @@ The same pipeline as the in-app Ctrl+E export — byte-for-byte identical.
 
 version 0.4.5 · Go + Bubble Tea · Monodraw-inspired
 
-http://umbrel.local:8085/juan/tdraw
+https://github.com/tachijuan/tdraw
 
 ---
 
