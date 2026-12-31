@@ -467,6 +467,44 @@ func ConnectorPath(conn *model.Connector, doc *model.Document) []connector.Pt {
 	)
 }
 
+// ConnectorCornerIndices returns the indices of the corner points of a
+// computed route: the interior path entries where the route changes direction,
+// in route order. The two endpoints (the connection points) are never corners —
+// they carry their own handles — so a straight run between two ports has none.
+// The select tool hit-tests them as the grabbable corners of a selected
+// connector's drawn route; they are exactly the cells drawRouteLines marks as
+// corners, which is what keeps a grab on screen a grab on the route.
+func ConnectorCornerIndices(path []connector.Pt) []int {
+	if len(path) < 3 {
+		return nil
+	}
+	var out []int
+	for i := 1; i < len(path)-1; i++ {
+		a, b, c := path[i-1], path[i], path[i+1]
+		if stepDir(b.X-a.X, b.Y-a.Y) != stepDir(c.X-b.X, c.Y-b.Y) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// ConnectorCorners returns the corner POINTS of a computed route, the same
+// cells ConnectorCornerIndices identifies, in route order.
+func ConnectorCorners(path []connector.Pt) []connector.Pt {
+	idx := ConnectorCornerIndices(path)
+	out := make([]connector.Pt, 0, len(idx))
+	for _, i := range idx {
+		out = append(out, path[i])
+	}
+	return out
+}
+
+// stepDir returns the signed direction of a step, per axis; two steps that
+// travel in the same direction produce equal results.
+func stepDir(dx, dy int) connector.Pt {
+	return connector.Pt{X: sign(dx), Y: sign(dy)}
+}
+
 // legSheared reports whether any consecutive pair of points of a route is a
 // jump: a step that is neither axis-aligned nor a 45-degree diagonal. The cell
 // walker (expandPath) draws such a step as its two endpoints only and skips

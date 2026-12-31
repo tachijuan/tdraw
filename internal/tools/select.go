@@ -175,6 +175,9 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		// An endpoint of the selected connector takes priority over shapes:
 		// endpoints sit on shape borders, so the shape hit test would
 		// otherwise swallow the grab. Dragging it re-attaches the endpoint.
+		// A corner of the drawn route takes the same priority — every corner
+		// is a grab handle while the connector is selected, even where a
+		// shape covers the bend — and dragging it reshapes the route.
 		if sel := t.GetConnector(doc); sel != nil {
 			if ep, ok := endpointAt(doc, sel, evt.X, evt.Y); ok {
 				t.connDrag = connDragEndpoint
@@ -183,6 +186,10 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 				t.connDragSnapX, t.connDragSnapY = evt.X, evt.Y
 				t.connDragSnapOK = true
 				t.connDragCurX, t.connDragCurY = evt.X, evt.Y
+				return nil
+			}
+			if g, ok := cornerAt(doc, sel, evt.X, evt.Y); ok {
+				t.beginCornerDrag(doc, sel, g)
 				return nil
 			}
 		}
@@ -272,10 +279,13 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 
 // handleConnectorPress tries a connector interaction at the event position:
 // dragging an endpoint of an already-selected connector, moving a waypoint of
-// it, or selecting the connector under the pointer. A single click on the bare
-// line only selects the connector; a DOUBLE-click on it adds a waypoint at the
-// click position and starts dragging that new corner immediately. It reports
-// whether one matched.
+// it, or selecting the connector under the pointer. The corners of a selected
+// connector's drawn route never reach here — the press handler grabs them with
+// priority over the shape hit test (see cornerAt) — so the waypoint check
+// below only serves grabs a couple of cells off a stored waypoint's cell. A
+// single click on the bare line only selects the connector; a DOUBLE-click on
+// it adds a waypoint at the click position and starts dragging that new corner
+// immediately. It reports whether one matched.
 func (t *SelectTool) handleConnectorPress(evt MouseEvent, doc *model.Document) bool {
 	if doc == nil {
 		return false
@@ -364,8 +374,10 @@ func (t *SelectTool) updateConnectorDrag(x, y int, doc *model.Document) {
 		t.connDragSnapOK = true
 	case connDragWaypoint:
 		// The dragged corner always exists: waypoint drags name an existing
-		// index, and a double-click on the bare line appends the new waypoint
-		// up front (see handleConnectorPress). Motions only move it.
+		// index, a double-click on the bare line appends the new waypoint up
+		// front (see handleConnectorPress), and a corner drag captures a
+		// computed bend into the list on the press (see beginCornerDrag).
+		// Motions only move it.
 		for len(sel.Waypoints) <= t.connDragWP {
 			sel.Waypoints = append(sel.Waypoints, model.Point{})
 		}
@@ -527,6 +539,113 @@ func waypointAt(conn *model.Connector, x, y int) int {
 		}
 	}
 	return best
+}
+
+// cornerGrab describes a press on a corner of a connector's drawn route: the
+// cell being dragged and how the drag reaches the connector's waypoint list.
+type cornerGrab struct {
+	// cell is the corner cell being dragged.
+	cell connector.Pt
+	// wp is the index of the stored waypoint that IS the corner, or -1 when
+	// the corner is a router-computed bend that must be captured first (see
+	// capture and at).
+	wp int
+	// capture lists the router-computed corners BEFORE cell along the route,
+	// in route order, that must become waypoints for the drag to keep the
+	// legs leading to cell in their shape once RouteVia re-anchors through
+	// them; at is the waypoint index the first of them is inserted at. Both
+	// are unused when wp >= 0.
+	capture []connector.Pt
+	at      int
+}
+
+// cornerAt identifies the grabbable corner of conn's drawn route at (x, y):
+// the corner of the computed path nearest the press, within one cell — the
+// same tolerance a selection click uses on the line. Corners are computed
+// from the DRAWN route, so auto-routed connectors are reshaped too, not only
+// the ones that already carry waypoints. A corner that coincides with a
+// stored waypoint is reported by its index; a computed bend is reported with
+// the corners that must be captured alongside it (see cornerGrab).
+func cornerAt(doc *model.Document, conn *model.Connector, x, y int) (cornerGrab, bool) {
+	path := render.ConnectorPath(conn, doc)
+	indices := render.ConnectorCornerIndices(path)
+	if len(indices) == 0 {
+		return cornerGrab{}, false
+	}
+	best, bestD := -1, 2
+	for _, i := range indices {
+		if d := manhattan(path[i].X-x, path[i].Y-y); d <= bestD {
+			best, bestD = i, d
+		}
+	}
+	if best < 0 {
+		return cornerGrab{}, false
+	}
+	corner := path[best]
+	// A corner that is a stored waypoint drags that waypoint.
+	for i, wp := range conn.Waypoints {
+		if wp.X == corner.X && wp.Y == corner.Y {
+			return cornerGrab{cell: corner, wp: i}, true
+		}
+	}
+	// A computed bend: work out what the capture must store. The bend itself
+	// goes in at the position its route order gives it — after every stored
+	// waypoint the route passes before it — together with the computed
+	// corners before it, so the legs leading to the bend keep their shape
+	// instead of being re-routed around it.
+	stored := func(p connector.Pt) bool {
+		for _, wp := range conn.Waypoints {
+			if wp.X == p.X && wp.Y == p.Y {
+				return true
+			}
+		}
+		return false
+	}
+	at := 0
+	for i := 0; i < best && at < len(conn.Waypoints); i++ {
+		if conn.Waypoints[at].X == path[i].X && conn.Waypoints[at].Y == path[i].Y {
+			at++
+		}
+	}
+	var capture []connector.Pt
+	for _, i := range indices {
+		if i >= best {
+			break
+		}
+		if p := path[i]; !stored(p) {
+			capture = append(capture, p)
+		}
+	}
+	return cornerGrab{cell: corner, wp: -1, capture: capture, at: at}, true
+}
+
+// beginCornerDrag starts dragging a corner of the selected connector's drawn
+// route. A corner that is already a stored waypoint is dragged by index; a
+// router-computed bend is captured first — the bend, and the computed corners
+// before it along the route so the legs leading to it keep their shape, are
+// inserted into the waypoint list — and the drag then moves the stored corner
+// like any waypoint drag. The capture happens on the press so the app's
+// press-to-release transaction covers the insertions: one undo restores the
+// route untouched. Auto-routed connectors keep Verbatim false — the capture
+// stores waypoints, and the route is recomputed through them on every render
+// and every load (ConnectorPath routes through Connector.Waypoints), so save
+// and load stay consistent.
+func (t *SelectTool) beginCornerDrag(doc *model.Document, sel *model.Connector, g cornerGrab) {
+	t.connDragID = sel.ID
+	if g.wp < 0 {
+		wps := make([]model.Point, 0, len(sel.Waypoints)+len(g.capture)+1)
+		wps = append(wps, sel.Waypoints[:g.at]...)
+		for _, p := range g.capture {
+			wps = append(wps, model.Point{X: p.X, Y: p.Y})
+		}
+		wps = append(wps, model.Point{X: g.cell.X, Y: g.cell.Y})
+		wps = append(wps, sel.Waypoints[g.at:]...)
+		sel.Waypoints = wps
+		g.wp = g.at + len(g.capture)
+		doc.Dirty = true
+	}
+	t.connDrag = connDragWaypoint
+	t.connDragWP = g.wp
 }
 
 // connectorAt returns the ID of a connector whose routed path passes within

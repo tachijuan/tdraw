@@ -43,7 +43,12 @@ type Connector struct {
 	ArrowEnd   bool            `json:"arrowEnd"`
 	Label      string          `json:"label,omitempty"`
 	// Waypoints are user-dragged reroute corners: the routed path is forced
-	// through them in order. Empty for automatically routed connectors.
+	// through them in order. Empty for automatically routed connectors that
+	// have not been reshaped. Dragging a router-computed corner of an
+	// auto-routed connector (the select tool's corner drag) captures the bend
+	// here with Verbatim left false: the route is then recomputed through the
+	// stored waypoints on every render and every load, so saving and loading
+	// the document keeps the reshaped route.
 	Waypoints []Point `json:"waypoints,omitempty"`
 	// Verbatim marks connectors whose waypoints came from a layout engine
 	// (mermaid import) that already produced the final orthogonal route: the

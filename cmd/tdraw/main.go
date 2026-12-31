@@ -1728,10 +1728,10 @@ func (m *appModel) paintConnectorPreview(buf *render.CellBuffer) {
 }
 
 // paintConnectorSelection highlights the selected connector: its whole path is
-// redrawn in the selection colour with its label on top, its endpoints and
-// waypoints get grabbable markers (an endpoint that carries an arrow head is
-// marked by that head, so the arrow state stays visible), and an endpoint drag
-// shows where it would re-attach.
+// redrawn in the selection colour with its label on top, its endpoints and the
+// corners of its drawn route get grabbable markers (an endpoint that carries
+// an arrow head is marked by that head, so the arrow state stays visible), and
+// an endpoint drag shows where it would re-attach.
 func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *model.Document) {
 	conn := m.sel.GetConnector(m.doc)
 	if conn == nil {
@@ -1806,9 +1806,24 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 			}
 		}
 	}
-	// Waypoint markers: drag to re-route.
+	// Corner markers: drag to re-route. EVERY corner of the drawn route is a
+	// grab handle — stored waypoints and router-computed bends alike (a bend
+	// the user drags is captured into the waypoint list on the press, see
+	// the select tool's beginCornerDrag) — so the markers cover the whole
+	// set, not just the stored waypoints. The '+' glyph is the waypoint
+	// marker this painting has always used and stays pure ASCII, so corner
+	// handles read the same in plain-ASCII mode.
+	marked := make(map[connector.Pt]bool, len(conn.Waypoints)+4)
 	for _, wp := range conn.Waypoints {
-		buf.Set(wp.X, wp.Y, render.Cell{Rune: '+', FGColor: render.ColorSelected})
+		p := connector.Pt{X: wp.X, Y: wp.Y}
+		marked[p] = true
+		buf.Set(p.X, p.Y, render.Cell{Rune: '+', FGColor: render.ColorSelected})
+	}
+	for _, c := range render.ConnectorCorners(path) {
+		if marked[c] {
+			continue
+		}
+		buf.Set(c.X, c.Y, render.Cell{Rune: '+', FGColor: render.ColorSelected})
 	}
 	// Endpoint drag preview: show the connection point it would snap to.
 	if x, y, ok := m.sel.ConnectorDragPreview(); ok {
@@ -2055,7 +2070,7 @@ func (m *appModel) statusBar(cw int) string {
 		hint = "type to edit, enter newline, esc done, ctrl+l align, ctrl+c quit"
 	}
 	if conn := m.sel.GetConnector(m.doc); conn != nil {
-		hint = "connector: drag end to re-attach, dbl-click line to add waypoint, a arrows, del deletes"
+		hint = "connector: drag end to re-attach, drag corner to reshape, dbl-click line to add waypoint, a arrows, del deletes"
 		if m.sel.IsConnectorDragging() {
 			hint = "release on a connection point to re-attach"
 		}
@@ -2098,7 +2113,7 @@ func (m *appModel) statusBar(cw int) string {
 
 // version is the current release. It is shown by --version and by the help
 // overlay (which reads it from the app model).
-const version = "0.4.0"
+const version = "0.4.1"
 
 // usageText is the usage message printed for --help and for a bad command line.
 const usageText = `tdraw ` + version + ` - ASCII drawing TUI
