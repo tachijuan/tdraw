@@ -67,8 +67,13 @@ func TestAppConnectorTool(t *testing.T) {
 	if !strings.Contains(view, "▶") {
 		t.Errorf("the rendered frame should contain the connector arrowhead:\n%s", view)
 	}
-	if !strings.Contains(view, "Connector") {
-		t.Errorf("the status bar should name the active tool:\n%s", view)
+	// A completed connector drag hands over to the select tool with the new
+	// connector selected, the same pattern the shape tools follow.
+	if m.tm.Active().Key() != "v" {
+		t.Errorf("active tool after drawing = %v, want the select tool", m.tm.Active())
+	}
+	if got := m.sel.SelectedConnectorID(); got != conn.ID {
+		t.Errorf("selected connector = %q, want the new connector %q", got, conn.ID)
 	}
 }
 

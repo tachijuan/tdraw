@@ -1091,6 +1091,14 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if s := m.trapezoid.TakeCreated(); s != nil {
 		m.handOffToSelect(s)
 	}
+	// A completed connector drag hands over to the select tool too, with the
+	// new connector selected so its corners and endpoints can be grabbed
+	// right away — the same pattern the shape tools follow.
+	if c := m.conn.TakeCreated(); c != nil {
+		m.cv.EnsureSize()
+		m.tm.SetActive(m.sel.Key(), m.doc)
+		m.sel.SetSelectedConnector(c.ID)
+	}
 	return m, nil
 }
 
@@ -2113,7 +2121,7 @@ func (m *appModel) statusBar(cw int) string {
 
 // version is the current release. It is shown by --version and by the help
 // overlay (which reads it from the app model).
-const version = "0.4.2"
+const version = "0.4.3"
 
 // usageText is the usage message printed for --help and for a bad command line.
 const usageText = `tdraw ` + version + ` - ASCII drawing TUI
