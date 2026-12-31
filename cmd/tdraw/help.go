@@ -116,6 +116,7 @@ func (h *HelpOverlay) Render() string {
 		{"s→lbl→ent", "label line"},
 		{"m in insp", "move panel"},
 		{"del", "delete"},
+		{"ctrl+c/v", "copy/paste"},
 		{"sh+G/sh+U", "group"},
 		{"sh+F", "hide the rest"},
 		{"[ / ]", "back/front"},

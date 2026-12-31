@@ -154,6 +154,11 @@ type appModel struct {
 	antsOffset  int
 	antsPending bool
 
+	// clip is the in-process clipboard ctrl+c filled and ctrl+v empties into the
+	// document. It is never written to disk and never leaves the process; see
+	// clipboard.go.
+	clip *clipSelection
+
 	// txBefore is the document snapshot opening the current editing gesture.
 	txBefore *model.Document
 	// txCellsBefore is the freehand canvas cell snapshot opening the same
@@ -444,7 +449,20 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch key {
-	case "q", "ctrl+c":
+	case "ctrl+c":
+		// Copy the selection (see clipboard.go). Quitting is 'q' — ctrl+c used to
+		// be a second quit key, but a drawing tool that eats ctrl+c has no copy.
+		// Text editing keeps its own ctrl+c (the handler above), as does every
+		// open prompt or dialog, which all return before this switch.
+		m.err = m.copySelection()
+		return m, nil
+	case "ctrl+v":
+		// Paste the clipboard back into the document, offset, as one group and
+		// selected so it can be dragged straight away.
+		msg, cmd := m.pasteSelection()
+		m.err = msg
+		return m, cmd
+	case "q":
 		// Quitting with unsaved changes asks for confirmation first; a second
 		// q (or y) confirms.
 		if m.doc.Dirty && !m.confirmQuit {
@@ -2121,7 +2139,7 @@ func (m *appModel) statusBar(cw int) string {
 
 // version is the current release. It is shown by --version and by the help
 // overlay (which reads it from the app model).
-const version = "0.4.3"
+const version = "0.4.4"
 
 // usageText is the usage message printed for --help and for a bad command line.
 const usageText = `tdraw ` + version + ` - ASCII drawing TUI

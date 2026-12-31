@@ -234,6 +234,15 @@ go test ./...
 - **`b` / `h`** — cycle border style / toggle shadow on the selection
 - **`Del`** — delete selection
 - **`Shift+G` / `Shift+U`** — group / ungroup
+- **`Ctrl+C` / `Ctrl+V`** — copy / paste the selection. The paste lands two
+  cells from the original as **one group**: every object gets a fresh ID and
+  keeps its attributes (content, colors, border, freehand cells, connection
+  points), and a copied connector is re-anchored to the pasted shapes. The
+  paste is selected, so it can be dragged straight away, and `Shift+U`
+  dissolves that group alone. Copying with nothing selected clears the
+  clipboard. The clipboard lives in the process: it is not the system
+  clipboard and does not survive quitting tdraw. (`Ctrl+C` used to quit as
+  well — `q` still does.)
 - **`Shift+F`** — focus mode: hides every shape outside the selection (group
   members of a selected shape stay visible), along with the connectors and
   labels that touch a hidden shape; press again to restore everything
@@ -268,7 +277,8 @@ go test ./...
 - Mouse wheel and click support
 - `Ctrl+L` — force a full repaint, for when the terminal output is garbled
 - `m` — toggle pure-ASCII / extended glyph mode
-- `q` — quit (confirmation modal if the document is dirty)
+- `q` — quit (confirmation modal if the document is dirty); while a text box
+  is being edited `Ctrl+C` still quits
 
 ### Figlet Tool
 1. Press `g`, click where the banner goes — a dashed placeholder appears

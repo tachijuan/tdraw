@@ -761,6 +761,20 @@ func (t *SelectTool) SetSelected(id string) {
 // SelectedIDs returns all selected shape IDs.
 func (t *SelectTool) SelectedIDs() []string { return t.selectedIDs }
 
+// SetSelectedIDs replaces the shape selection with ids (an empty slice clears
+// it). Pasting uses it to hand the whole pasted group to the select tool at
+// once, so dragging any member moves the copy. The list is copied: the caller
+// keeps ownership of its slice.
+func (t *SelectTool) SetSelectedIDs(ids []string) {
+	if len(ids) == 0 {
+		t.selectedIDs = nil
+		return
+	}
+	out := make([]string, len(ids))
+	copy(out, ids)
+	t.selectedIDs = out
+}
+
 // SelectionBounds returns the world-space bounding box of all currently
 // selected shapes as inclusive corners (x0, y0) top-left and (x1, y1)
 // bottom-right. Shapes that no longer exist or are hidden are skipped. It
