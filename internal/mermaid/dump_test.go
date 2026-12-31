@@ -29,7 +29,8 @@ func TestDumpExamples(t *testing.T) {
 	if os.Getenv("TDRAW_DUMP") == "" {
 		t.Skip("set TDRAW_DUMP=1")
 	}
-	for _, name := range []string{"mermaid-advanced", "mermaid-shapes", "sequence", "architecture"} {
+	for _, name := range []string{"mermaid-advanced", "mermaid-shapes", "mermaid-shapes-rl",
+		"sequence", "architecture"} {
 		src, err := os.ReadFile(filepath.Join("..", "..", "examples", name+".mmd"))
 		if err != nil {
 			t.Fatal(err)

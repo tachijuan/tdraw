@@ -39,6 +39,23 @@ func antsTickCmd() tea.Cmd {
 	return tea.Tick(marchingAntsInterval, func(time.Time) tea.Msg { return antsTickMsg{} })
 }
 
+// armMarchingAnts starts the animation timer when a LASSO selection is on
+// screen and the timer is not already running, and returns the command that
+// runs it. The animated bounding box belongs to marquee (lasso) selections
+// alone — one lassoed shape or a hundred (see paintMultiSelectionBox); a
+// plain click highlights its selection without arming anything (see
+// SelectTool.Lassoed). It returns nil when the selection is click-made,
+// empty, or the chain is already running, so callers can hand the result
+// straight to Bubble Tea.
+func (m *appModel) armMarchingAnts() tea.Cmd {
+	if len(m.sel.SelectedIDs()) == 0 || !m.sel.Lassoed() || m.antsPending {
+		return nil
+	}
+	m.antsPending = true
+	m.antsOffset = 0
+	return antsTickCmd()
+}
+
 var (
 	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
 	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
@@ -230,12 +247,15 @@ func (m *appModel) Init() tea.Cmd { return nil }
 func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case antsTickMsg:
-		// Advance the marching-ants animation while a multi-selection is active.
-		if m.antsPending && len(m.sel.SelectedIDs()) > 1 {
+		// Advance the marching-ants animation while a LASSO selection is on
+		// screen: the box is drawn for marquee selections alone (see
+		// paintMultiSelectionBox), so a click-made selection or a cleared one
+		// stops the timer on this very tick.
+		if m.antsPending && len(m.sel.SelectedIDs()) > 0 && m.sel.Lassoed() {
 			m.antsOffset++
 			return m, antsTickCmd()
 		}
-		// Selection cleared or reduced to one shape: stop the timer.
+		// Nothing to animate: stop the timer.
 		m.antsPending = false
 		return m, nil
 	case tea.KeyMsg:
@@ -309,11 +329,16 @@ func (m *appModel) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// whole editing session is one undo step.
 		if !m.text.Editing() {
 			m.commitTransaction()
-			// A text box the tool created itself is finished the moment the
-			// edit ends: hand it to the select tool, the same pattern every
-			// other creation tool follows. Boxes opened by double-clicking an
-			// existing shape keep the text tool active, as they always have.
-			if st.CreatedByTool && st.ShapeID != "" {
+			// EVERY editing session the text tool opened itself ends with the
+			// shape handed to the select tool, the pattern every creation tool
+			// follows: a click with the text tool active placed text, it did
+			// not switch the app to a mode the user meant to stay in. That
+			// covers both a box the tool created (CreatedByTool) and an existing
+			// shape the tool clicked to edit in place — the second one is what
+			// left the app stuck in text mode after typing. An edit opened by
+			// double-clicking a shape while select was active keeps the text
+			// tool active, as it always has.
+			if st.StartedByTool && st.ShapeID != "" {
 				if s := m.doc.GetShape(st.ShapeID); s != nil {
 					m.handOffToSelect(s)
 				} else {
@@ -817,6 +842,50 @@ func (m *appModel) startFigletEdit(s *model.Shape) {
 // figletRunes returns the composer's buffer as runes.
 func (m *appModel) figletRunes() []rune { return []rune(m.figletBuf) }
 
+// endFigletComposition closes the composer and the transaction its placement
+// click opened: the gesture — plus the banner it generated, or the shape a
+// double-click edit replaced — is one undo step.
+func (m *appModel) endFigletComposition() {
+	m.commitTransaction()
+	m.figletPending = false
+	m.figletBuf = ""
+	m.figletCursor = 0
+	m.figletEditID = ""
+}
+
+// commitFigletBanner generates the banner the composer holds, at the anchor it
+// was placed at: what Enter does, and what a click over the canvas accepts the
+// composition into (see handleMouse). It replaces the shape a double-click edit
+// is standing in for, hands a brand-new banner to the select tool, and closes
+// the gesture's transaction. An empty buffer generates nothing and only ends
+// the composition. It reports whether a banner was generated.
+func (m *appModel) commitFigletBanner() bool {
+	if m.figletBuf == "" {
+		m.err = "Figlet: nothing to generate"
+		m.endFigletComposition()
+		return false
+	}
+	wasEdit := m.figletEditID != ""
+	// Replacing an existing banner (double-click edit) removes the old shape
+	// first so the edit updates it in place.
+	if wasEdit {
+		m.doc.RemoveShape(m.figletEditID)
+		m.figletEditID = ""
+	}
+	banner := m.figlet.GenerateAt(m.figletBuf, m.figletX, m.figletY, m.doc)
+	m.cv.EnsureSize()
+	m.err = fmt.Sprintf("Generated %q banner (font: %s)", m.figletBuf, m.figlet.FontName())
+	// The creation gesture is complete: hand the banner to the select tool so it
+	// can be moved or resized right away, the same pattern the rectangle,
+	// diamond and circle tools follow. A double-click edit starts in select mode
+	// already, so it is left alone.
+	if banner != nil && !wasEdit {
+		m.handOffToSelect(banner)
+	}
+	m.endFigletComposition()
+	return true
+}
+
 // handleFigletKey processes keys while a figlet banner is being composed. It is
 // an ordinary text field: printable keys type at the caret, the arrow keys and
 // Home/End move it, backspace and delete cut at it, Enter generates the banner,
@@ -831,38 +900,10 @@ func (m *appModel) handleFigletKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.quitting = true
 		return m, tea.Quit
 	case "enter":
-		if m.figletBuf != "" {
-			wasEdit := m.figletEditID != ""
-			// Replacing an existing banner (double-click edit) removes the old
-			// shape first so the edit updates it in place.
-			if wasEdit {
-				m.doc.RemoveShape(m.figletEditID)
-				m.figletEditID = ""
-			}
-			banner := m.figlet.GenerateAt(m.figletBuf, m.figletX, m.figletY, m.doc)
-			m.cv.EnsureSize()
-			m.err = fmt.Sprintf("Generated %q banner (font: %s)", m.figletBuf, ft.FontName())
-			// The creation gesture is complete: hand the banner to the select
-			// tool so it can be moved or resized right away, the same pattern
-			// the rectangle, diamond and circle tools follow. A double-click
-			// edit starts in select mode already, so it is left alone.
-			if !wasEdit && banner != nil {
-				m.handOffToSelect(banner)
-			}
-		} else {
-			m.err = "Figlet: nothing to generate"
-		}
-		m.commitTransaction()
-		m.figletPending = false
-		m.figletBuf = ""
-		m.figletCursor = 0
+		m.commitFigletBanner()
 		return m, nil
 	case "escape", "esc":
-		m.commitTransaction()
-		m.figletPending = false
-		m.figletBuf = ""
-		m.figletCursor = 0
-		m.figletEditID = ""
+		m.endFigletComposition()
 		m.err = "Figlet cancelled"
 		return m, nil
 	case "backspace", "ctrl+h":
@@ -997,19 +1038,33 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// The figlet tool takes a click as "place the banner here", then keys type
-	// the text (see handleFigletKey).
+	// the text (see handleFigletKey). A left click while text is already
+	// composed accepts it instead of throwing it away: the banner is generated
+	// where it was anchored — Enter's effect — the composer hands it to the
+	// select tool, and the press then falls through to the shared press
+	// handling below, which selects whatever was clicked (or starts a drag,
+	// and double-clicks a shape to edit it). Only an empty buffer keeps the
+	// old behaviour: the click simply re-anchors the placement.
 	if ft, ok := active.(*tools.FigletTool); ok {
-		if evt.Type == tools.MousePress && evt.Button == 0 {
-			m.beginTransaction()
-			m.figletBuf = ""
-			m.figletCursor = 0
-			m.figletX, m.figletY = wx, wy
-			m.figletEditID = ""
-			m.figletPending = true
-			m.err = fmt.Sprintf("Figlet at (%d,%d): type text, Enter to generate, Esc to cancel (font: %s, Tab to cycle)",
-				wx, wy, ft.FontName())
+		if evt.Type == tools.MousePress && evt.Button == 0 && m.figletPending && m.figletBuf != "" {
+			m.commitFigletBanner()
+			// The press belongs to the select tool from here on: it is the tool
+			// the composer handed over to, so the handling below has to see it
+			// rather than the figlet tool captured above.
+			active = m.tm.Active()
+		} else {
+			if evt.Type == tools.MousePress && evt.Button == 0 {
+				m.beginTransaction()
+				m.figletBuf = ""
+				m.figletCursor = 0
+				m.figletX, m.figletY = wx, wy
+				m.figletEditID = ""
+				m.figletPending = true
+				m.err = fmt.Sprintf("Figlet at (%d,%d): type text, Enter to generate, click to accept, Esc to cancel (font: %s, Tab to cycle)",
+					wx, wy, ft.FontName())
+			}
+			return m, nil
 		}
-		return m, nil
 	}
 
 	// Double-clicking a shape in select mode edits it: figlet banners re-open
@@ -1059,15 +1114,16 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Arm the marching-ants animation when a multi-selection appears.
-	if len(m.sel.SelectedIDs()) > 1 && !m.antsPending {
-		m.antsPending = true
-		m.antsOffset = 0
-		return m, antsTickCmd()
-	}
+	// Arm the marching-ants animation for a lasso selection the gesture leaves
+	// behind (see armMarchingAnts). The command has to ride out on EVERY return
+	// path below: v0.4.5 armed here and then dropped the command on the release
+	// path — the second armMarchingAnts call at the end returned nil because the
+	// chain was already "pending", but no timer had actually been scheduled —
+	// which left the lasso's box drawn yet frozen, its offset never advancing.
+	antsCmd := m.armMarchingAnts()
 
 	if evt.Type != tools.MouseRelease {
-		return m, nil
+		return m, antsCmd
 	}
 
 	// Commit the press-to-release transaction to the undo history — unless the
@@ -1080,7 +1136,7 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// cells stay scrollable to.
 	if stroking {
 		m.cv.EnsureSize()
-		return m, nil
+		return m, antsCmd
 	}
 
 	// A drag finished with a shape tool hands the new shape over to the select
@@ -1117,7 +1173,13 @@ func (m *appModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.tm.SetActive(m.sel.Key(), m.doc)
 		m.sel.SetSelectedConnector(c.ID)
 	}
-	return m, nil
+	// The hand-offs above select through the setters, which drop the lasso
+	// origin — a created shape or connector is not a lasso selection and does
+	// not animate. The only selection that can have armed a timer here is a
+	// marquee finished by this very release, and its command is the one armed
+	// above: it rides out unchanged instead of being re-armed (which would
+	// return nil and lose it).
+	return m, antsCmd
 }
 
 // handOffToSelect selects a freshly created shape and switches to the select
@@ -1203,6 +1265,7 @@ func (m *appModel) View() string {
 	buf := render.NewCellBuffer(cw, ch)
 	m.renderer.RenderCanvasFreehand(buf, m.cv)
 	shifted := viewportShifted(m.doc, m.cv.ViewportX, m.cv.ViewportY)
+	m.hideFigletEditTarget(shifted)
 	m.renderer.RenderDocument(buf, shifted, m.selectedIDsForRender())
 	m.paintSelectionHandles(buf, shifted)
 	m.paintMultiSelectionBox(buf, shifted)
@@ -1491,44 +1554,25 @@ func (m *appModel) paintSelectionHandles(buf *render.CellBuffer, shifted *model.
 	}
 }
 
-// paintMultiSelectionBox draws an animated dashed bounding box around all
-// selected shapes when more than one is selected. The dashes "march" around
-// the box using the antsOffset counter, which advances each animation tick.
-// The four corners carry a '+' instead of a dash fragment: fixed corner
-// anchors keep the box readable while its edges crawl.
+// paintMultiSelectionBox draws an animated dashed bounding box around a LASSO
+// selection: every shape the marquee grabbed, one or many, inside one box. The
+// box belongs to marquee selections alone — a plain click highlights its
+// selection without one (see armMarchingAnts and SelectTool.Lassoed) — and a
+// lasso that clips one member of a group gets the box around the WHOLE group,
+// because the select tool expands the selection to every group member before
+// the frame is rendered. The dashes "march" around the box using the antsOffset
+// counter, which advances each animation tick. The four corners carry a '+'
+// instead of a dash fragment: fixed corner anchors keep the box readable while
+// its edges crawl.
 func (m *appModel) paintMultiSelectionBox(buf *render.CellBuffer, shifted *model.Document) {
-	ids := m.sel.SelectedIDs()
-	if len(ids) <= 1 {
+	if len(m.sel.SelectedIDs()) == 0 || !m.sel.Lassoed() {
 		return
 	}
-	// Compute the union bounds of all selected shapes.
-	var minX, minY, maxX, maxY int
-	first := true
-	for _, id := range ids {
-		s := shifted.GetShape(id)
-		if s == nil || s.Hidden {
-			continue
-		}
-		if first {
-			minX, minY = s.X, s.Y
-			maxX, maxY = s.X+s.Width-1, s.Y+s.Height-1
-			first = false
-		} else {
-			if s.X < minX {
-				minX = s.X
-			}
-			if s.Y < minY {
-				minY = s.Y
-			}
-			if s.X+s.Width-1 > maxX {
-				maxX = s.X + s.Width - 1
-			}
-			if s.Y+s.Height-1 > maxY {
-				maxY = s.Y + s.Height - 1
-			}
-		}
-	}
-	if first {
+	// The union bounds of every selected shape, measured in the viewport-shifted
+	// copy the shapes are drawn from. Nothing selected that is still on the
+	// document (everything deleted or hidden) leaves the box undrawn.
+	minX, minY, maxX, maxY, ok := m.sel.SelectionBounds(shifted)
+	if !ok {
 		return
 	}
 	m.renderer.RenderMarchingBox(buf, minX, minY, maxX, maxY, m.antsOffset)
@@ -1599,6 +1643,22 @@ func figletCaretColumn(text string, at int, placeholder bool, font *figlet.Font)
 		at = 0
 	}
 	return font.CaretColumn(text, at)
+}
+
+// hideFigletEditTarget takes the banner a double-click re-edit is standing in
+// for out of the frame, so the live preview (see paintFigletPreview) stands in
+// for it exactly as it does when a banner is composed from scratch. Left drawn
+// underneath, the old banner keeps showing the glyphs the composer just cut —
+// the preview box only covers the part of it the new text still occupies — so
+// cutting text looks like it did nothing until Enter replaces the shape. The
+// document keeps the shape: cancelling with Esc puts it back untouched.
+func (m *appModel) hideFigletEditTarget(shifted *model.Document) {
+	if !m.figletPending || m.figletEditID == "" {
+		return
+	}
+	if s := shifted.GetShape(m.figletEditID); s != nil {
+		s.Hidden = true
+	}
 }
 
 // paintFigletPreview draws a live preview of the banner being composed: a
@@ -1753,12 +1813,18 @@ func (m *appModel) paintConnectorPreview(buf *render.CellBuffer) {
 	m.renderer.RenderConnectorPath(buf, screen, t.Style(), start, end, "")
 }
 
-// paintConnectorSelection highlights the selected connector: its whole path is
-// redrawn in the selection colour with its label on top, its endpoints and the
-// corners of its drawn route get grabbable markers (an endpoint that carries
-// an arrow head is marked by that head, so the arrow state stays visible), and
-// an endpoint drag shows where it would re-attach.
+// paintConnectorSelection highlights the connector selection: EVERY selected
+// connector's path is redrawn in the selection colour with its label on top (a
+// lasso can collect several lines, and each has to read as selected), and the
+// primary one — the first of the selection — additionally gets grabbable
+// markers on its endpoints and the corners of its drawn route (an endpoint that
+// carries an arrow head is marked by that head, so the arrow state stays
+// visible), because only it can be reshaped or re-attached by dragging. An
+// endpoint drag shows where it would re-attach.
 func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *model.Document) {
+	for _, id := range m.sel.SelectedConnectorIDs() {
+		m.paintConnectorHighlight(buf, shifted, id)
+	}
 	conn := m.sel.GetConnector(m.doc)
 	if conn == nil {
 		return
@@ -1777,20 +1843,7 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 		// coordinates.
 		return
 	}
-	// Redraw the routed path in the selection colour over the normal render,
-	// composited against the endpoint shapes' borders so the highlight keeps
-	// the clean tees and on-line arrowheads of the normal render.
 	path := render.ConnectorPath(conn, shifted)
-	if len(path) >= 2 {
-		m.renderer.RenderConnectorPathBetween(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, render.ColorSelected,
-			shifted.GetShape(conn.FromShape), shifted.GetShape(conn.ToShape))
-		// The repaint covers the cells the batch render's label pass drew the
-		// label on, so the label goes back on top here — in the selection
-		// colour, like the line it rides on — instead of vanishing while the
-		// connector is selected, or staying hidden after the label editor
-		// applies a new one while the connector stays selected.
-		m.renderer.RenderConnectorLabel(buf, path, conn.Label, render.ColorSelected)
-	}
 	// Endpoint drag: draw the live route from the fixed endpoint to the cursor
 	// (or its snap target) so the line follows the drag, like the connector
 	// tool's creation preview. Drawn under the markers so the grabbable
@@ -1855,6 +1908,34 @@ func (m *appModel) paintConnectorSelection(buf *render.CellBuffer, shifted *mode
 	if x, y, ok := m.sel.ConnectorDragPreview(); ok {
 		buf.Set(x-m.cv.ViewportX, y-m.cv.ViewportY, render.Cell{Rune: '*', FGColor: render.ColorSelected})
 	}
+}
+
+// paintConnectorHighlight redraws one selected connector's route in the
+// selection colour over the normal render, composited against the endpoint
+// shapes' borders so the highlight keeps the clean tees and on-line arrowheads
+// of the normal render. The connector is read from the viewport-shifted copy:
+// its waypoints are absolute world coordinates and the shapes it links have
+// already been translated, so mixing the two shears the highlight away from the
+// line it is highlighting. A connector the render copy dropped — focus mode
+// hides the connectors that touch a shape outside the selection — is simply not
+// highlighted; there is no line left to highlight.
+//
+// The repaint covers the cells the batch render's label pass drew the label on,
+// so the label goes back on top here — in the selection colour, like the line it
+// rides on — instead of vanishing while the connector is selected, or staying
+// hidden after the label editor applies a new one while it stays selected.
+func (m *appModel) paintConnectorHighlight(buf *render.CellBuffer, shifted *model.Document, id string) {
+	conn := shifted.GetConnector(id)
+	if conn == nil {
+		return
+	}
+	path := render.ConnectorPath(conn, shifted)
+	if len(path) < 2 {
+		return
+	}
+	m.renderer.RenderConnectorPathBetween(buf, path, conn.Style, conn.ArrowStart, conn.ArrowEnd, render.ColorSelected,
+		shifted.GetShape(conn.FromShape), shifted.GetShape(conn.ToShape))
+	m.renderer.RenderConnectorLabel(buf, path, conn.Label, render.ColorSelected)
 }
 
 // paintTextCursor marks the cell under the editing caret so the user can see
@@ -2101,6 +2182,11 @@ func (m *appModel) statusBar(cw int) string {
 			hint = "release on a connection point to re-attach"
 		}
 		extra += fmt.Sprintf(" | conn %d waypoints", len(conn.Waypoints))
+		// A lasso collects several lines at once: say how many, so the
+		// selection is visible in the status bar and not only on screen.
+		if n := len(m.sel.SelectedConnectorIDs()); n > 1 {
+			extra += fmt.Sprintf(" | %s selected", connectorCount(n))
+		}
 	}
 	if m.insp != nil {
 		hint = "inspector: up/down row, left/right adjust, enter pick/close, esc close"
@@ -2139,7 +2225,7 @@ func (m *appModel) statusBar(cw int) string {
 
 // version is the current release. It is shown by --version and by the help
 // overlay (which reads it from the app model).
-const version = "0.4.4"
+const version = "0.4.5"
 
 // usageText is the usage message printed for --help and for a bad command line.
 const usageText = `tdraw ` + version + ` - ASCII drawing TUI

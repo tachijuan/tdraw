@@ -230,6 +230,13 @@ go test ./...
 - **Shift+click on a connection-point dot** — remove the point and its
   connectors (see Connection points above)
 - **Click a line** — select connector; **drag endpoint/line** — re-attach / re-route
+- **Lasso a drawing** — the marquee also selects the connectors inside it, so
+  copying, deleting and moving the selection carries the lines with it. A line
+  the marquee only crosses keeps its own selection. Lasso selections get an
+  animated marching-ants bounding box (`+` corners) that spans the whole
+  selection — lassoing a single member of a group selects and boxes the whole
+  group. A plain click highlights the selection (and expands to its group)
+  without the animation; pastes land highlighted, not animated.
 - **`[` / `]`** — send to back / bring to front
 - **`b` / `h`** — cycle border style / toggle shadow on the selection
 - **`Del`** — delete selection
@@ -289,6 +296,11 @@ go test ./...
 The composer is an ordinary text field: the arrow keys and `Home`/`End` move
 the caret, `Backspace`/`Del` cut at it, and pasted or quickly typed text is
 inserted whole, so a banner's spaces can be edited like any other character.
+While composing, **clicking anywhere accepts the text** — the banner is
+generated at its anchor, the app returns to the select tool, and the click
+selects whatever it landed on. Re-editing a banner (double-click) cuts and
+types with the same live preview: the original banner hides while you edit,
+so the preview shows exactly what `Enter` will produce.
 
 **Fonts.** tdraw ships five built-in fonts (Standard, Small, Big, Shadow,
 Banner3) and also discovers the fonts installed on your system: homebrew's

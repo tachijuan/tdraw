@@ -304,3 +304,202 @@ func TestAppFigletPreviewCaretTracksCaretIndex(t *testing.T) {
 		t.Errorf("end column %d does not advance past the first character's column %d", endCol, want)
 	}
 }
+
+// canvasRows returns the rows of a frame that belong to the drawing canvas: the
+// tool bar above it and the status line below are left out, so two frames can be
+// compared on what they draw rather than on which tool is active.
+func canvasRows(t *testing.T, m *appModel) []string {
+	t.Helper()
+	lines := strings.Split(stripANSI(m.View()), "\n")
+	return lines[m.headerH : len(lines)-1]
+}
+
+// TestAppFigletClickAcceptsCompositionAndSelectsTarget checks that a click while
+// a banner is being composed accepts it instead of discarding it: the banner is
+// generated where it was anchored, the composer hands over to the select tool,
+// and the click's own select action then runs on whatever was clicked.
+func TestAppFigletClickAcceptsCompositionAndSelectsTarget(t *testing.T) {
+	m := newApp(t)
+	box := model.NewShape(model.ShapeRect, 60, 10, 10, 5)
+	m.doc.AddShape(box)
+
+	m = sendKey(t, m, "g")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 10, 5)
+	m = typeRunes(t, m, "Hello")
+	// Click the rectangle instead of pressing Enter.
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 65, 12)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 65, 12)
+
+	if m.figletPending {
+		t.Error("the composer is still open after the click accepted it")
+	}
+	if len(m.doc.Shapes) != 2 {
+		t.Fatalf("shapes = %d, want the composed banner plus the rectangle", len(m.doc.Shapes))
+	}
+	// The composed text became a banner at the anchor the placement click set.
+	var banner *model.Shape
+	for i := range m.doc.Shapes {
+		if s := &m.doc.Shapes[i]; s.Source != "" {
+			banner = s
+		}
+	}
+	if banner == nil {
+		t.Fatal("the composed text was lost: no banner in the document")
+	}
+	if banner.Source != "Hello" {
+		t.Errorf("banner source = %q, want %q", banner.Source, "Hello")
+	}
+	// The placement click landed on screen (10,5), i.e. world (10,4) under the
+	// tool bar: the banner has to be generated there, not where the click that
+	// accepted it landed.
+	if banner.X != 10 || banner.Y != 4 {
+		t.Errorf("banner anchored at (%d,%d), want (10,4)", banner.X, banner.Y)
+	}
+	if want := m.figlet.Generate("Hello"); strings.Join(banner.Content, "\n") != want {
+		t.Errorf("banner =\n%s\nwant:\n%s", strings.Join(banner.Content, "\n"), want)
+	}
+	// The click was not swallowed: it selected what it landed on, with the
+	// select tool active as every other creation hand-off leaves it.
+	if key := m.tm.Active().Key(); key != "v" {
+		t.Errorf("active tool = %q, want the select tool", key)
+	}
+	if id := m.sel.SelectedID(); id != box.ID {
+		t.Errorf("selected %q, want the clicked rectangle %q", id, box.ID)
+	}
+}
+
+// TestAppFigletClickAcceptanceIsOneUndoStep checks the click's acceptance and
+// its select press are not folded into one gesture that has to be undone twice:
+// the banner is its own undo step, so a single ctrl+z takes it back out.
+func TestAppFigletClickAcceptanceIsOneUndoStep(t *testing.T) {
+	m := newApp(t)
+	m = sendKey(t, m, "g")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 10, 5)
+	m = typeRunes(t, m, "Hello")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 40, 12)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 40, 12)
+	if len(m.doc.Shapes) != 1 {
+		t.Fatalf("shapes = %d, want the composed banner", len(m.doc.Shapes))
+	}
+
+	m = sendKey(t, m, "ctrl+z")
+	if len(m.doc.Shapes) != 0 {
+		t.Fatalf("shapes after one undo = %d, want the generated banner removed", len(m.doc.Shapes))
+	}
+	if m.figletPending {
+		t.Error("undo left the composer open")
+	}
+}
+
+// TestAppFigletEmptyBufferClickReAnchors pins the other half of the click
+// behaviour: with nothing composed there is nothing to accept, so the click
+// moves the anchor and the composer stays open.
+func TestAppFigletEmptyBufferClickReAnchors(t *testing.T) {
+	m := newApp(t)
+	m = sendKey(t, m, "g")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 10, 5)
+	m = typeRunes(t, m, "abc")
+	for range "abc" {
+		m = sendSpecial(t, m, tea.KeyBackspace)
+	}
+	if m.figletBuf != "" {
+		t.Fatalf("buffer = %q, want it cut back to empty", m.figletBuf)
+	}
+
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 30, 8)
+	if !m.figletPending {
+		t.Fatal("the click closed the composer instead of re-anchoring it")
+	}
+	if m.figletX != 30 || m.figletY != 7 {
+		t.Errorf("anchor = (%d,%d), want the clicked cell (30,7)", m.figletX, m.figletY)
+	}
+	if m.figletBuf != "" || m.figletCursor != 0 {
+		t.Errorf("composer state = (%q,%d), want an empty buffer at the caret's start", m.figletBuf, m.figletCursor)
+	}
+	if len(m.doc.Shapes) != 0 {
+		t.Fatalf("shapes = %d, want nothing generated for an empty buffer", len(m.doc.Shapes))
+	}
+	if key := m.tm.Active().Key(); key != "g" {
+		t.Errorf("active tool = %q, want the figlet tool still composing", key)
+	}
+}
+
+// TestAppFigletReeditCutShrinksLivePreview checks cutting text while re-editing
+// an existing banner behaves exactly like cutting during a first-time
+// composition: every backspace shows up on screen, the banner being composed
+// shrinks with the text, and the frame ends up identical to composing that
+// shorter text from scratch at the same anchor. The old banner used to stay
+// drawn underneath, so the glyphs cut away only disappeared on Enter.
+func TestAppFigletReeditCutShrinksLivePreview(t *testing.T) {
+	m := newApp(t)
+	m = composeBanner(t, m, "Hi There")
+	m = doubleClickBanner(t, m)
+
+	prev := m.View()
+	for i, want := range []string{"Hi Ther", "Hi The", "Hi Th", "Hi T"} {
+		m = sendSpecial(t, m, tea.KeyBackspace)
+		if m.figletBuf != want {
+			t.Fatalf("buffer after %d backspaces = %q, want %q", i+1, m.figletBuf, want)
+		}
+		if v := m.View(); v == prev {
+			t.Fatalf("backspace %d cut the text but left the frame unchanged", i+1)
+		} else {
+			prev = v
+		}
+	}
+
+	// The frame has to match a first-time composition of the same text: the
+	// banner being re-edited is not drawn underneath the preview any more.
+	ref := newApp(t)
+	ref = sendKey(t, ref, "g")
+	ref = sendMouse(t, ref, tea.MouseActionPress, tea.MouseButtonLeft, 10, 5)
+	ref = typeRunes(t, ref, m.figletBuf)
+	got, want := canvasRows(t, m), canvasRows(t, ref)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("re-edit preview after cutting does not match a first-time composition:\n got:\n%s\nwant:\n%s",
+			strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Enter commits the shortened banner in place of the original.
+	m = sendSpecial(t, m, tea.KeyEnter)
+	if len(m.doc.Shapes) != 1 {
+		t.Fatalf("shapes after committing the cut banner = %d, want 1", len(m.doc.Shapes))
+	}
+	s := m.doc.Shapes[0]
+	if s.Source != "Hi T" {
+		t.Errorf("committed source = %q, want %q", s.Source, "Hi T")
+	}
+	if want := m.figlet.Generate("Hi T"); strings.Join(s.Content, "\n") != want {
+		t.Errorf("committed banner =\n%s\nwant:\n%s", strings.Join(s.Content, "\n"), want)
+	}
+}
+
+// TestAppFigletDoubleClickWhileComposingEditsShape checks the second half of a
+// double-click still reaches the shape under the cursor while a banner is being
+// composed: the first click accepts the composition and selects, the second one
+// opens the clicked shape's editor rather than re-anchoring the banner.
+func TestAppFigletDoubleClickWhileComposingEditsShape(t *testing.T) {
+	m := newApp(t)
+	box := model.NewShape(model.ShapeRect, 60, 10, 10, 5)
+	m.doc.AddShape(box)
+
+	m = sendKey(t, m, "g")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 10, 5)
+	m = typeRunes(t, m, "Hello")
+	// Two presses on the rectangle inside the double-click window.
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 65, 12)
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 65, 12)
+
+	if m.figletPending {
+		t.Error("the composer is still open after the first click accepted it")
+	}
+	if len(m.doc.Shapes) != 2 {
+		t.Fatalf("shapes = %d, want the composed banner plus the rectangle", len(m.doc.Shapes))
+	}
+	if !m.text.Editing() {
+		t.Fatalf("the double-click did not open the shape's text editor (tool %q)", m.tm.Active().Key())
+	}
+	if s := m.text.Shape(m.doc); s == nil || s.ID != box.ID {
+		t.Errorf("editing %v, want the clicked rectangle", s)
+	}
+}

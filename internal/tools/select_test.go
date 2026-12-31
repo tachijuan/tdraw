@@ -530,3 +530,147 @@ func TestSelectToolDoubleClickLineAddsWaypoint(t *testing.T) {
 		t.Errorf("waypoint = %+v, want (16,13)", c.Waypoints[0])
 	}
 }
+
+// containsID reports whether ids holds id.
+func containsID(ids []string, id string) bool {
+	for _, got := range ids {
+		if got == id {
+			return true
+		}
+	}
+	return false
+}
+
+// lassoSelection drives a drag-select rectangle over the document, from the
+// press at (px,py) to the release at (qx,qy), and returns the tool's selection.
+func lassoSelection(st *SelectTool, doc *model.Document, px, py, qx, qy int) {
+	st.HandleMouse(press(px, py), doc)
+	st.HandleMouse(move((px+qx)/2, (py+qy)/2), doc)
+	st.HandleMouse(release(qx, qy), doc)
+}
+
+// TestSelectToolLassoSelectsConnectorsWithShapes is the reported bug at the tool
+// level: a marquee drawn over a drawing and the connector linking two of its
+// shapes selected the shapes and left the line behind, so copying the selection
+// dropped the link. The lasso now collects the connectors inside the rectangle
+// alongside the shapes.
+func TestSelectToolLassoSelectsConnectorsWithShapes(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	a := addRect(doc, 2, 3, 8, 8)
+	b := addRect(doc, 20, 3, 26, 8)
+	c := model.NewConnector(a.ID, 1, b.ID, 3)
+	doc.AddConnector(c)
+
+	// A marquee from blank space above the drawing across everything: both
+	// boxes and the line between them at y=7.
+	lassoSelection(st, doc, 1, 1, 27, 12)
+
+	ids := st.SelectedIDs()
+	if len(ids) != 2 || !containsID(ids, a.ID) || !containsID(ids, b.ID) {
+		t.Fatalf("marquee selected %v, want both boxes", ids)
+	}
+	conns := st.SelectedConnectorIDs()
+	if len(conns) != 1 || conns[0] != c.ID {
+		t.Fatalf("marquee selected connectors %v, want just %q", conns, c.ID)
+	}
+	if st.SelectedConnectorID() != c.ID {
+		t.Errorf("primary connector = %q, want %q", st.SelectedConnectorID(), c.ID)
+	}
+	if got := st.GetConnector(doc); got == nil || got.ID != c.ID {
+		t.Errorf("GetConnector() = %v, want the lassoed connector", got)
+	}
+}
+
+// TestSelectToolLassoLeavesCrossedConnectorAlone is the other half of the rule:
+// a marquee that merely CUTS a line must not select it. The box below is inside
+// the rectangle; the connector runs from it far to the right, so only a minority
+// of the line's cells are inside and the line keeps its own selection.
+func TestSelectToolLassoLeavesCrossedConnectorAlone(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	a := addRect(doc, 2, 3, 8, 8)
+	b := addRect(doc, 20, 3, 26, 8)
+	c := model.NewConnector(a.ID, 1, b.ID, 3)
+	doc.AddConnector(c)
+
+	// A box around the left shape only: it clips the first few cells of the
+	// line, which mostly lies outside.
+	lassoSelection(st, doc, 1, 2, 12, 11)
+
+	if ids := st.SelectedIDs(); len(ids) != 1 || ids[0] != a.ID {
+		t.Fatalf("marquee selected %v, want just the left box", ids)
+	}
+	if conns := st.SelectedConnectorIDs(); len(conns) != 0 {
+		t.Errorf("marquee selected connectors %v, want none: it only crosses the line", conns)
+	}
+}
+
+// TestSelectToolDeleteRemovesLassoedConnectors pins that the delete key acts on
+// the whole lasso: the shapes and the connectors the marquee collected go
+// together, in one selection.
+func TestSelectToolDeleteRemovesLassoedConnectors(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	a := addRect(doc, 2, 3, 8, 8)
+	b := addRect(doc, 20, 3, 26, 8)
+	c := model.NewConnector(a.ID, 1, b.ID, 3)
+	doc.AddConnector(c)
+
+	lassoSelection(st, doc, 1, 1, 27, 12)
+	st.HandleKey("delete", doc)
+
+	if len(doc.Shapes) != 0 {
+		t.Errorf("got %d shapes after delete, want 0", len(doc.Shapes))
+	}
+	if len(doc.Connectors) != 0 {
+		t.Errorf("got %d connectors after delete, want 0", len(doc.Connectors))
+	}
+	if len(st.SelectedIDs()) != 0 || len(st.SelectedConnectorIDs()) != 0 {
+		t.Errorf("selection after delete = %v / %v, want both cleared",
+			st.SelectedIDs(), st.SelectedConnectorIDs())
+	}
+}
+
+// TestSelectToolSetSelectedConnectorIDs covers the multi-connector selection
+// API the paste and the marquee share: the whole set is stored, the first entry
+// is the primary every single-connector consumer reads, and an empty slice
+// clears it.
+func TestSelectToolSetSelectedConnectorIDs(t *testing.T) {
+	doc := model.NewDocument()
+	st := NewSelectTool()
+	st.Activate(doc)
+	a := addRect(doc, 2, 3, 8, 8)
+	b := addRect(doc, 20, 3, 26, 8)
+	one := model.NewConnector(a.ID, 1, b.ID, 3)
+	two := model.NewConnector(a.ID, 2, b.ID, 4)
+	doc.AddConnector(one)
+	doc.AddConnector(two)
+
+	st.SetSelected(a.ID)
+	st.SetSelectedConnectorIDs([]string{one.ID, two.ID})
+
+	// The shape selection survives: setting connectors is not a click on one.
+	if st.SelectedID() != a.ID {
+		t.Errorf("shape selection = %q, want it kept", st.SelectedID())
+	}
+	if got := st.SelectedConnectorIDs(); len(got) != 2 || got[0] != one.ID || got[1] != two.ID {
+		t.Fatalf("connector selection = %v, want both in order", got)
+	}
+	if st.SelectedConnectorID() != one.ID {
+		t.Errorf("primary = %q, want the first of the selection", st.SelectedConnectorID())
+	}
+	// A single selection still clears the shapes, the gesture that has always
+	// meant "this one line".
+	st.SetSelectedConnector(one.ID)
+	if len(st.SelectedIDs()) != 0 {
+		t.Errorf("shape selection = %v, want it cleared by a single-connector selection", st.SelectedIDs())
+	}
+	st.SetSelectedConnectorIDs(nil)
+	if len(st.SelectedConnectorIDs()) != 0 || st.GetConnector(doc) != nil {
+		t.Errorf("connector selection = %v, want it cleared", st.SelectedConnectorIDs())
+	}
+}

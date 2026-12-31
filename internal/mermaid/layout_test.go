@@ -366,6 +366,176 @@ func TestLayoutRanksFollowDirection(t *testing.T) {
 	}
 }
 
+// TestLayoutRightToLeftFlowsBackwards checks mermaid RL in detail: the layout
+// is built forwards and mirrored onto the canvas, so the ranks step leftwards,
+// every edge leaves its source on the left and arrives at its target on the
+// right, and the port it leaves and arrives at sits on the edge of its box that
+// faces the node it is going to.
+func TestLayoutRightToLeftFlowsBackwards(t *testing.T) {
+	doc := mustParse(t, `flowchart RL
+  Input --> Validate
+  Validate --> Decision
+`)
+	input := shapeWithLabel(t, doc, "Input")
+	validate := shapeWithLabel(t, doc, "Validate")
+	decision := shapeWithLabel(t, doc, "Decision")
+
+	// The ranks step leftwards: the source of the graph is on the right.
+	if input.X <= validate.X || validate.X <= decision.X {
+		t.Errorf("RL ranks do not step leftwards: Input at x=%d, Validate at x=%d, Decision at x=%d",
+			input.X, validate.X, decision.X)
+	}
+	checkNoOverlap(t, doc)
+	checkConnectorsResolve(t, doc, true)
+
+	for _, pair := range []struct{ from, to model.Shape }{
+		{input, validate}, {validate, decision},
+	} {
+		var edge *model.Connector
+		for i := range doc.Connectors {
+			if c := &doc.Connectors[i]; c.FromShape == pair.from.ID && c.ToShape == pair.to.ID {
+				edge = c
+			}
+		}
+		if edge == nil {
+			t.Fatalf("the %q->%q edge is missing", pair.from.Content, pair.to.Content)
+		}
+		// The edge leaves on the left and arrives on the right, the two sides a
+		// right-to-left flow runs through, and each end sits on the edge of its
+		// box that faces the node it is linked to.
+		for _, end := range []struct {
+			shape model.Shape
+			point int
+			want  model.Side
+			other model.Shape
+			name  string
+		}{
+			{pair.from, edge.FromPoint, model.SideLeft, pair.to, "source"},
+			{pair.to, edge.ToPoint, model.SideRight, pair.from, "target"},
+		} {
+			s, cp := end.shape, end.shape.Connections[end.point]
+			if cp.Side != end.want {
+				t.Errorf("%q->%q %s point is on the %v side, want the %v",
+					pair.from.Content, pair.to.Content, end.name, cp.Side, end.want)
+				continue
+			}
+			x := s.X + s.RowLeftInset(cp.OffsetY)
+			if _, _, w, _ := s.Bounds(); cp.Side == model.SideRight {
+				x = s.X + w - s.RowRightInset(cp.OffsetY)
+			}
+			if got, _ := s.ConnectionPointWorldPos(end.point); got != x {
+				t.Errorf("%q->%q %s point is at x=%d, not on the %v edge x=%d of %q",
+					pair.from.Content, pair.to.Content, end.name, got, cp.Side, x,
+					strings.Join(s.Content, "|"))
+			}
+			// The other node lies on the side the point faces: left for the
+			// source, right for the target.
+			facing := end.other.X < s.X
+			if cp.Side == model.SideRight {
+				facing = end.other.X > s.X
+			}
+			if !facing {
+				t.Errorf("%q->%q %s point faces away from the node it is linked to",
+					pair.from.Content, pair.to.Content, end.name)
+			}
+		}
+	}
+}
+
+// TestLayoutRightToLeftMirrorsLeftToRight checks the whole of the right-to-left
+// layout against the same graph laid out left-to-right: an RL diagram is an LR
+// one turned through half a turn, so every box lands at the mirrored coordinate
+// of its LR counterpart. The check is on the boxes alone because a direction
+// that mirrors the ranks but not the geometry the ranks carry — the ports an
+// edge leaves and arrives at, the row a track sits on inside a rank gap — still
+// draws every box in the right place.
+//
+// It also checks in every direction that no edge's route wanders past the two
+// boxes it links: a track measured in the layout's own direction and never
+// mirrored lands on the far side of the diagram, off the canvas, drawing a line
+// across boxes the edge never touches.
+func TestLayoutRightToLeftMirrorsLeftToRight(t *testing.T) {
+	const src = `flowchart %s
+  Input[/User Input\] --> Validate[[Validation Logic]]
+  Validate --> Decision{Valid?}
+  Decision -->|Yes| Store[(Database)]
+  Decision -->|No| Transform{{Transform Data}}
+  Transform --> Validate
+  Store --> Output>Result Flag]
+  Output --> End((Done))
+`
+	boxes := func(dir string) map[string][4]int {
+		doc := mustParse(t, strings.Replace(src, "%s", dir, 1))
+		out := make(map[string][4]int, len(doc.Shapes))
+		for i := range doc.Shapes {
+			s := &doc.Shapes[i]
+			out[strings.Join(s.Content, "|")] = [4]int{s.X, s.Y, s.X + s.Width, s.Y + s.Height}
+		}
+		return out
+	}
+	lr, rl := boxes("LR"), boxes("RL")
+	if len(lr) != len(rl) {
+		t.Fatalf("RL laid out %d shapes, LR %d", len(rl), len(lr))
+	}
+	// Half a turn about a point maps a box onto another box of the same size:
+	// one direction's far edge plus the other's near edge is the same constant
+	// for every box.
+	var cx, cy int
+	seeded := false
+	for name, a := range lr {
+		b, ok := rl[name]
+		if !ok {
+			t.Errorf("%q is drawn in the LR layout and missing from the RL one", name)
+			continue
+		}
+		if !seeded {
+			cx, cy, seeded = a[2]+b[0], a[3]+b[1], true
+		}
+		if a[0]+b[2] != cx || a[2]+b[0] != cx || a[1]+b[3] != cy || a[3]+b[1] != cy {
+			t.Errorf("%q: LR x=%d..%d y=%d..%d but RL x=%d..%d y=%d..%d is not the half-turn "+
+				"image of it (x sums %d and %d, want %d; y sums %d and %d, want %d)",
+				name, a[0], a[2], a[1], a[3], b[0], b[2], b[1], b[3],
+				a[0]+b[2], a[2]+b[0], cx, a[1]+b[3], a[3]+b[1], cy)
+		}
+	}
+
+	// No route wanders outside the span of the boxes it links, in any direction.
+	for _, dir := range []Direction{DirTopDown, DirBottomUp, DirLeftRight, DirRightLeft} {
+		doc := mustParse(t, strings.Replace(src, "%s", dir.String(), 1))
+		byID := make(map[string]*model.Shape, len(doc.Shapes))
+		for i := range doc.Shapes {
+			byID[doc.Shapes[i].ID] = &doc.Shapes[i]
+		}
+		vertical := dir == DirTopDown || dir == DirBottomUp
+		for i := range doc.Connectors {
+			c := &doc.Connectors[i]
+			from, to := byID[c.FromShape], byID[c.ToShape]
+			if from == nil || to == nil {
+				continue
+			}
+			// A track or a lane runs between the two ranks the edge spans, so it
+			// may only reach a rank gap or two past the boxes at either end.
+			fa, fb, ta, tb := from.X, from.X+from.Width, to.X, to.X+to.Width
+			if vertical {
+				fa, fb, ta, tb = from.Y, from.Y+from.Height, to.Y, to.Y+to.Height
+			}
+			lo, hi := min(fa, ta)-cellRankSep*2, max(fb, tb)+cellRankSep*2
+			seen := map[int]bool{}
+			for _, wp := range c.Waypoints {
+				at := wp.X
+				if vertical {
+					at = wp.Y
+				}
+				if (at < lo || at > hi) && !seen[at] {
+					seen[at] = true
+					t.Errorf("%v: the %q->%q edge turns at %d, outside the %d..%d span of the "+
+						"boxes it links", dir, from.Content, to.Content, at, lo, hi)
+				}
+			}
+		}
+	}
+}
+
 // TestLayoutLabelWrap checks that a label longer than mermaid's wrap width is
 // broken up rather than run off the edge of the drawing.
 func TestLayoutLabelWrap(t *testing.T) {
@@ -560,7 +730,7 @@ func TestLayoutBackEdgesUseTheClearSide(t *testing.T) {
 func TestLayoutSampleFlowchartsAreSound(t *testing.T) {
 	for _, name := range []string{
 		"mermaid-advanced", "mermaid-basic-flowchart", "mermaid-complex-system",
-		"mermaid-shapes", "mermaid-simple",
+		"mermaid-shapes", "mermaid-shapes-rl", "mermaid-simple",
 	} {
 		t.Run(name, func(t *testing.T) {
 			src, err := os.ReadFile(filepath.Join("..", "..", "examples", name+".mmd"))

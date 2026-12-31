@@ -731,9 +731,13 @@ func (l *layered) isBack(ei int) bool {
 // past. A back edge leaves its source and re-enters its target on the same
 // side, so the two stubs it makes at the source's and the target's rows cross
 // every box of those ranks on that side beyond the endpoints. The side that
-// crosses the fewest boxes wins; a tie keeps the right-hand lane, the side
-// mermaid's own router hangs its back edges on.
+// crosses the fewest boxes wins; a tie keeps the default lane, the one mermaid's
+// own router hangs its back edges on. The cross coordinate a mirrored graph is
+// laid out in runs the other way, so its default lane has to be the other side
+// too, or the same graph would hang its back edges on opposite sides of the
+// canvas depending on which way it flows.
 func (l *layered) chooseBackSides() {
+	mirrored := l.p.dir.primaryNegated()
 	for ei := range l.p.edges {
 		if !l.isBack(ei) {
 			continue
@@ -763,7 +767,7 @@ func (l *layered) chooseBackSides() {
 				right++
 			}
 		}
-		if left < right {
+		if left < right || (left == right && mirrored) {
 			l.laneSide[ei] = model.SideLeft
 		}
 	}
@@ -867,6 +871,16 @@ func (l *layered) assignPorts(shapes []*model.Shape, bySide map[int][]sideSlot) 
 			sideLen = s.Width
 		}
 		offsets := portOffsets(len(slots), sideLen)
+		// The slots are ordered by the other end's rank position, which runs along
+		// the cross axis in the layout's own direction. A graph laid out bottom-up
+		// or right-to-left is mirrored onto the canvas, so that order runs the other
+		// way there: hand the offsets over reversed, or every port on a crowded side
+		// lands opposite the node it leads to and the edges cross for nothing.
+		if l.p.dir.primaryNegated() {
+			for a, b := 0, len(offsets)-1; a < b; a, b = a+1, b-1 {
+				offsets[a], offsets[b] = offsets[b], offsets[a]
+			}
+		}
 		for i, sl := range slots {
 			if len(slots) == 1 {
 				// One edge on a side needs no spreading: its port is the side's
@@ -1009,12 +1023,21 @@ func (l *layered) assignTracks() {
 			}
 			return edges[a] < edges[b]
 		})
-		// bandTop is a layout-space coordinate; the track row it seeds is a
-		// world one, so the normalisation offset position computed has to be
-		// applied before the clearance is added.
-		top := l.bandTop[r] + l.bandHeight(r) + l.primShift + cellTrackMargin
+		// bandTop is a layout-space coordinate; the track it seeds is a world one,
+		// so it has to be carried through the same mapping position applied: added
+		// to the normalisation offset for a graph flowing forwards, reflected
+		// through it for one laid out bottom-up or right-to-left. Each track of the
+		// gap is measured in layout space, past the previous one, and mirrored with
+		// it, so the tracks stay stacked into the gap however the graph runs.
+		negated := l.p.dir.primaryNegated()
 		for i, ei := range edges {
-			l.trackOf[ei] = top + i*cellEdgeSep
+			row := l.bandTop[r] + l.bandHeight(r) + cellTrackMargin + i*cellEdgeSep
+			if negated {
+				row = l.primShift - row
+			} else {
+				row += l.primShift
+			}
+			l.trackOf[ei] = row
 		}
 	}
 }

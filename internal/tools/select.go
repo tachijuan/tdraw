@@ -25,7 +25,22 @@ const (
 type SelectTool struct {
 	doc         *model.Document
 	selectedIDs []string // ordered list of selected shape IDs
-	focusMode   bool
+	// selectedConnectorIDs is the ordered list of selected connector IDs. A
+	// lasso can collect several of them at once (see finishDragSelect), while
+	// the grab handles — endpoints and corners — the connector inspector and
+	// the status line act on the FIRST one only, the primary: reshaping a
+	// whole marquee of lines at once has no meaningful gesture yet.
+	selectedConnectorIDs []string
+	focusMode            bool
+
+	// lassoed reports whether the current selection was made by a marquee
+	// (drag-select) gesture: finishDragSelect raises it, and every other way
+	// the selection changes — a click on a shape, a shift+click toggle, a
+	// connector press, the setters the hand-off and the paste go through,
+	// Esc — clears it. The app draws the animated marching-ants box around
+	// lasso selections only (see armMarchingAnts in cmd/tdraw); a plain
+	// click highlights its selection without one.
+	lassoed bool
 
 	dragging bool
 	lastX    int
@@ -100,8 +115,9 @@ func (t *SelectTool) HandleKey(key string, doc *model.Document) Tool {
 	case "delete", "backspace":
 		t.deleteSelected()
 	case "escape":
-		t.selectedConnector = ""
+		t.selectedConnectorIDs = nil
 		t.selectedIDs = nil
+		t.lassoed = false
 	// Real terminals report Shift+letter for printable keys as the shifted
 	// rune itself ("G"), not "shift+g", so both forms are accepted.
 	case "shift+g", "G":
@@ -158,6 +174,9 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 			s := HitTest(doc, evt.X, evt.Y)
 			if s != nil {
 				t.toggleSelected(s.ID)
+				// The toggle is a click-made selection change: the lasso's box
+				// does not survive it.
+				t.lassoed = false
 			}
 			return nil
 		}
@@ -201,22 +220,40 @@ func (t *SelectTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 			if t.handleConnectorPress(evt, doc) {
 				return nil
 			}
-			// Start drag-select rectangle
+			// Start drag-select rectangle. The previous selection — and with it
+			// its lasso origin — is dropped here; a marquee that completes over
+			// shapes raises the flag again (see finishDragSelect).
 			t.selectedIDs = nil
-			t.selectedConnector = ""
+			t.selectedConnectorIDs = nil
+			t.lassoed = false
 			t.selecting = true
 			t.selStartX, t.selStartY = evt.X, evt.Y
 			t.selEndX, t.selEndY = evt.X, evt.Y
 			return nil
 		}
 
-		// If clicking an already-selected shape, keep selection for group move.
-		// Otherwise select the clicked shape — expanding to the whole group when
-		// it is a member of one, so clicking any group member selects every
-		// member (as in Visio and Monodraw).
+		// Clicking a shape selects it — expanding to the whole group when it is a
+		// member of one, so clicking any group member selects every member (as in
+		// Visio and Monodraw). An already-selected shape keeps the selection so a
+		// click-and-drag moves the whole selection, but a group that is only
+		// PARTLY selected is completed first: the group is the object, and a
+		// half-selected one would otherwise move on its own and draw a box around
+		// less than what it is.
 		if !t.isSelected(s.ID) {
 			t.selectedIDs = t.selectionFor(doc, s)
-			t.selectedConnector = ""
+			t.selectedConnectorIDs = nil
+			// A click-made selection never carries the lasso's animated box.
+			t.lassoed = false
+		} else {
+			before := len(t.selectedIDs)
+			t.selectedIDs = t.expandToGroups(doc, t.selectedIDs)
+			// A click that completes a PARTLY selected group changes the
+			// selection, and with it the box's lasso origin; a click that
+			// leaves an intact selection untouched — the click-and-drag-to-move
+			// case — keeps the lasso's box marching.
+			if len(t.selectedIDs) != before {
+				t.lassoed = false
+			}
 		}
 		t.dragging = true
 		t.lastX, t.lastY = evt.X, evt.Y
@@ -311,10 +348,14 @@ func (t *SelectTool) handleConnectorPress(evt MouseEvent, doc *model.Document) b
 			return true
 		}
 	}
-	// Select any connector whose path passes near (x, y).
+	// Select any connector whose path passes near (x, y). A click on one line
+	// replaces the selection — a lasso's set of lines included — because the
+	// handles that follow the click act on a single connector.
 	if id := connectorAt(doc, x, y); id != "" {
 		t.selectedIDs = nil
-		t.selectedConnector = id
+		t.selectedConnectorIDs = []string{id}
+		// A click-made selection: the lasso's box does not survive it.
+		t.lassoed = false
 		sel := doc.GetConnector(id)
 		if sel != nil {
 			// If the press was on an endpoint, start re-attaching immediately.
@@ -425,23 +466,63 @@ func (t *SelectTool) finishConnectorDrag(doc *model.Document) {
 // point to re-attach (Manhattan distance).
 const connectorSnapRadius = 3
 
-// GetConnector returns the selected connector, or nil.
+// GetConnector returns the PRIMARY selected connector — the first of the
+// selection — or nil. Everything that acts on one connector at a time (the grab
+// handles, the inspector, the arrow cycle) goes through it, so a marquee that
+// collected several lines still has a single connector to reshape.
 func (t *SelectTool) GetConnector(doc *model.Document) *model.Connector {
-	if doc == nil || t.selectedConnector == "" {
+	if doc == nil || len(t.selectedConnectorIDs) == 0 {
 		return nil
 	}
-	return doc.GetConnector(t.selectedConnector)
+	return doc.GetConnector(t.selectedConnectorIDs[0])
 }
 
-// SelectedConnectorID returns the selected connector's ID, or "".
-func (t *SelectTool) SelectedConnectorID() string { return t.selectedConnector }
-
-// SetSelectedConnector selects a connector by ID ("" clears it).
-func (t *SelectTool) SetSelectedConnector(id string) {
-	t.selectedConnector = id
-	if id != "" {
-		t.selectedIDs = nil
+// SelectedConnectorID returns the primary selected connector's ID, or "".
+func (t *SelectTool) SelectedConnectorID() string {
+	if len(t.selectedConnectorIDs) == 0 {
+		return ""
 	}
+	return t.selectedConnectorIDs[0]
+}
+
+// SelectedConnectorIDs returns every selected connector's ID, in selection
+// order. The first entry is the primary; see GetConnector.
+func (t *SelectTool) SelectedConnectorIDs() []string { return t.selectedConnectorIDs }
+
+// SetSelectedConnector selects a connector by ID ("" clears the connector
+// selection). A single connector replaces the whole selection, and selecting one
+// clears the shape selection: the two gestures have always been exclusive, and
+// the handles that follow a single-connector selection assume it.
+func (t *SelectTool) SetSelectedConnector(id string) {
+	if id == "" {
+		t.selectedConnectorIDs = nil
+		return
+	}
+	t.SetSelectedConnectorIDs([]string{id})
+	t.selectedIDs = nil
+}
+
+// Lassoed reports whether the current selection was made by a marquee
+// (drag-select) gesture rather than a click, a setter or a paste. The app
+// draws the animated marching-ants box around lasso selections only; see the
+// lassoed field.
+func (t *SelectTool) Lassoed() bool { return t.lassoed }
+
+// SetSelectedConnectorIDs replaces the connector selection with ids (an empty
+// slice clears it), leaving the shape selection alone. Pasting uses it to hand
+// the copies of a lassoed set of connectors to the select tool at once. Like
+// SetSelectedIDs the slice is copied: the caller keeps ownership of it.
+func (t *SelectTool) SetSelectedConnectorIDs(ids []string) {
+	if len(ids) == 0 {
+		t.selectedConnectorIDs = nil
+		return
+	}
+	out := make([]string, len(ids))
+	copy(out, ids)
+	t.selectedConnectorIDs = out
+	// A selection set through a setter — the connector hand-off, the paste —
+	// is not a lasso: it carries no animated box.
+	t.lassoed = false
 }
 
 // IsConnectorDragging reports whether a connector part is being dragged.
@@ -502,14 +583,17 @@ func (t *SelectTool) ConnectorDragPreviewPath(doc *model.Document) []connector.P
 	return connector.RouteDirs(from, to, anchorDir, arrivalDir(from, to), obstacles, style)
 }
 
-// deleteSelectedConnector removes the selected connector.
-func (t *SelectTool) deleteSelectedConnector(doc *model.Document) bool {
-	if doc == nil || t.selectedConnector == "" {
-		return false
+// deleteSelectedConnectors removes every selected connector from the document
+// and clears the connector selection. A lasso that collected several lines
+// deletes all of them: the selection is what the delete key acts on.
+func (t *SelectTool) deleteSelectedConnectors(doc *model.Document) {
+	if doc == nil {
+		return
 	}
-	doc.RemoveConnector(t.selectedConnector)
-	t.selectedConnector = ""
-	return true
+	for _, id := range t.selectedConnectorIDs {
+		doc.RemoveConnector(id)
+	}
+	t.selectedConnectorIDs = nil
 }
 
 // endpointAt reports which endpoint (0 = from, 1 = to) of conn is at (x, y).
@@ -756,6 +840,7 @@ func (t *SelectTool) SetSelected(id string) {
 	} else {
 		t.selectedIDs = []string{id}
 	}
+	t.lassoed = false
 }
 
 // SelectedIDs returns all selected shape IDs.
@@ -773,6 +858,9 @@ func (t *SelectTool) SetSelectedIDs(ids []string) {
 	out := make([]string, len(ids))
 	copy(out, ids)
 	t.selectedIDs = out
+	// The paste goes through here: a pasted group keeps the plain selection
+	// highlight, not the lasso's animated box (see the lassoed field).
+	t.lassoed = false
 }
 
 // SelectionBounds returns the world-space bounding box of all currently
@@ -873,6 +961,37 @@ func (t *SelectTool) selectionFor(doc *model.Document, s *model.Shape) []string 
 		}
 	}
 	return []string{s.ID}
+}
+
+// expandToGroups widens ids so that every group any of them belongs to is
+// selected whole: a marquee that clips one member of a group selects all of its
+// members, exactly as a click on that member does (selectionFor). Shapes that
+// are already in the list are not duplicated, and the order the shapes arrived
+// in is kept, with each group's other members appended after them.
+func (t *SelectTool) expandToGroups(doc *model.Document, ids []string) []string {
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	add := func(id string) {
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	for _, id := range ids {
+		add(id)
+		if doc == nil {
+			continue
+		}
+		s := doc.GetShape(id)
+		if s == nil {
+			continue
+		}
+		for _, member := range t.selectionFor(doc, s) {
+			add(member)
+		}
+	}
+	return out
 }
 
 func (t *SelectTool) isSelected(id string) bool {
@@ -1100,22 +1219,24 @@ func (t *SelectTool) moveSelection(doc *model.Document, dx, dy int) {
 	doc.TranslateConnectorWaypoints(moved, dx, dy)
 }
 
+// deleteSelected removes the whole selection: every selected shape and every
+// selected connector. The two sets are removed together because a lasso builds
+// one selection out of a drawing and its links, and deleting what the marquee
+// grabbed has to take all of it. Removing a shape already takes the connectors
+// anchored to it with it, so the connector pass afterwards only clears what is
+// left — RemoveConnector is a no-op on an ID that is no longer in the document.
 func (t *SelectTool) deleteSelected() {
 	doc := t.doc
 	if doc == nil {
-		return
-	}
-	// With no shapes selected, delete acts on a selected connector.
-	if len(t.selectedIDs) == 0 && t.selectedConnector != "" {
-		t.deleteSelectedConnector(doc)
-		t.dragging = false
 		return
 	}
 	for _, id := range t.selectedIDs {
 		doc.RemoveShape(id)
 	}
 	t.selectedIDs = nil
+	t.lassoed = false
 	t.dragging = false
+	t.deleteSelectedConnectors(doc)
 }
 
 func (t *SelectTool) finishDragSelect(doc *model.Document) {
@@ -1124,6 +1245,7 @@ func (t *SelectTool) finishDragSelect(doc *model.Document) {
 	}
 	x0, y0, x1, y1 := t.SelectionRect()
 	t.selectedIDs = nil
+	t.selectedConnectorIDs = nil
 	// A shape is selected when its bounds INTERSECT the rectangle, not merely
 	// when its center is inside it: a marquee that clips a corner of a shape
 	// still grabs it, as in every other drawing tool. Shapes are collected in
@@ -1146,7 +1268,84 @@ func (t *SelectTool) finishDragSelect(doc *model.Document) {
 		doc.AddShape(s)
 		t.selectedIDs = append(t.selectedIDs, s.ID)
 	}
+	// A marquee that clips one member of a group takes the whole group, the same
+	// expansion a plain click performs (see selectionFor): the group is the
+	// object being grabbed, so every member highlights, moves and is copied with
+	// it. Without this a marquee over a single pasted member selected only that
+	// member and left its siblings unhighlighted.
+	t.selectedIDs = t.expandToGroups(doc, t.selectedIDs)
+	// The connectors inside the rectangle join the selection: a lasso is how a
+	// drawing AND its links are copied and moved as one object, and leaving the
+	// lines behind is what made copying a small diagram drop them. Their routes
+	// are read from the document, so an auto-routed line is judged on the cells
+	// actually drawn (see connectorsInRect).
+	t.selectedConnectorIDs = connectorsInRect(doc, x0, y0, x1, y1)
+	// This is the one gesture that raises the lasso flag: the app animates the
+	// bounding box around marquee selections alone. A marquee that grabbed
+	// nothing raises nothing — an empty selection draws no box to animate.
+	t.lassoed = len(t.selectedIDs) > 0
 }
+
+// connectorsInRect returns the IDs of the connectors whose drawn route lies
+// mostly inside the rectangle (x0,y0)-(x1,y1), in document order so the
+// selection is deterministic. A connector counts as inside when MORE THAN HALF
+// of the cells of its route are inside the rectangle: that takes the whole line
+// a marquee drawn around the shapes it links encloses, and a line that only
+// dips outside along the way, while a line the marquee merely crosses keeps its
+// own selection — sweeping a box over a busy diagram must not drag in every
+// wire it happened to cut.
+func connectorsInRect(doc *model.Document, x0, y0, x1, y1 int) []string {
+	var out []string
+	for i := range doc.Connectors {
+		conn := &doc.Connectors[i]
+		cells, inside := 0, 0
+		for _, seg := range connector.Segments(render.ConnectorPath(conn, doc)) {
+			for _, p := range segmentCells(seg.From, seg.To) {
+				cells++
+				if p.X >= x0 && p.X <= x1 && p.Y >= y0 && p.Y <= y1 {
+					inside++
+				}
+			}
+		}
+		if cells > 0 && inside*2 > cells {
+			out = append(out, conn.ID)
+		}
+	}
+	return out
+}
+
+// segmentCells returns every cell of the segment a-b in route order. Segments
+// of a connector route are axis-aligned or 45-degree diagonals, so stepping one
+// cell at a time towards b covers them exactly; the step count is bounded so a
+// degenerate segment cannot spin the loop.
+func segmentCells(a, b connector.Pt) []connector.Pt {
+	var out []connector.Pt
+	x, y := a.X, a.Y
+	for steps := 0; ; steps++ {
+		out = append(out, connector.Pt{X: x, Y: y})
+		if (x == b.X && y == b.Y) || steps > maxSegmentSteps {
+			return out
+		}
+		if x != b.X {
+			if x < b.X {
+				x++
+			} else {
+				x--
+			}
+		}
+		if y != b.Y {
+			if y < b.Y {
+				y++
+			} else {
+				y--
+			}
+		}
+	}
+}
+
+// maxSegmentSteps bounds the cell walk of one route segment. Real routes span at
+// most a canvas diagonal, so the bound only guards a degenerate one.
+const maxSegmentSteps = 10000
 
 // isShiftClick reports whether the press was a modifying click that should
 // toggle the shape in or out of the selection instead of replacing it.

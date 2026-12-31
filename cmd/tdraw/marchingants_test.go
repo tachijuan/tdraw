@@ -10,20 +10,21 @@ import (
 	"github.com/juan/tdraw/internal/render"
 )
 
-// selectTwoRects draws two rectangles and selects both of them: a plain click
-// picks the first, an Alt (modifying) click adds the second.
+// selectTwoRects draws two rectangles and selects both of them with a lasso.
+// The animated box belongs to marquee selections alone, so every test built on
+// this helper picks its shapes the way the gesture that draws the box does.
 func selectTwoRects(t *testing.T) *appModel {
 	t.Helper()
 	m := newApp(t)
 	drawRectAt(t, m, 2, 2, 8, 6)    // world around (2,1)-(8,5)
 	drawRectAt(t, m, 14, 8, 20, 12) // world around (14,7)-(20,11)
 	m = sendKey(t, m, "v")
-	// Clear the auto-selection the shape tools hand over, then pick a.
+	// Clear the auto-selection the shape tools hand over.
 	m = sendKey(t, m, "escape")
-	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 5, 3)
-	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 5, 3)
-	m = sendMouseAlt(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 17, 10, true)
-	m = sendMouseAlt(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 17, 10, true)
+	// Marquee over both shapes: world (1,0)-(22,12).
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 1, 1)
+	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, 22, 13)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 22, 13)
 	if ids := m.sel.SelectedIDs(); len(ids) != 2 {
 		t.Fatalf("selected %d shapes (%v), want 2", len(ids), ids)
 	}
@@ -95,7 +96,8 @@ func TestMultiSelectionBoundingBoxAppears(t *testing.T) {
 }
 
 // TestMultiSelectionBoundingBoxDisappears verifies the box is gone once the
-// selection is cleared or reduced to a single shape.
+// selection is cleared — and that a lasso around a SINGLE shape keeps one: one
+// lassoed shape is selected just like several, so it gets its own box.
 func TestMultiSelectionBoundingBoxDisappears(t *testing.T) {
 	model.SetASCIIOnly(false)
 	defer model.SetASCIIOnly(false)
@@ -130,16 +132,35 @@ func TestMultiSelectionBoundingBoxDisappears(t *testing.T) {
 		}
 	}
 
-	// A single selection gets no union box either (it has its own highlight).
+	// A single lassoed selection keeps a box: it is drawn tight around that one
+	// shape, not around the pair it came from. The bottom-right corner of the
+	// pair's box has to go blank while the single shape's own corners appear.
 	m = selectTwoRects(t)
-	first := m.sel.SelectedIDs()[0]
-	m.sel.SetSelected(first)
-	for y := 0; y < 22; y++ {
-		for x := 0; x < 140; x++ {
-			if c, _ := clearBox().Get(x, y); !c.Blank() {
-				t.Fatalf("bounding box drawn for a single selection at (%d,%d)", x, y)
-			}
+	_, _, pairX1, pairY1, _ := m.sel.SelectionBounds(m.doc)
+	vx, vy := m.cv.ViewportX, m.cv.ViewportY
+	pairCorner := [2]int{pairX1 - vx + 1, pairY1 - vy + 1}
+	// Lasso the first shape alone: world (1,0)-(9,6) clips only (2,1)-(8,5).
+	m = sendKey(t, m, "escape")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 1, 1)
+	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, 9, 7)
+	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 9, 7)
+	first := m.sel.SelectedID()
+	s := m.doc.GetShape(first)
+	if s == nil {
+		t.Fatal("the selected shape vanished")
+	}
+	bx0, by0 := s.X-vx-1, s.Y-vy-1
+	bx1, by1 := s.X+s.Width-1-vx+1, s.Y+s.Height-1-vy+1
+	buf := clearBox()
+	for _, corner := range [][2]int{{bx0, by0}, {bx1, by0}, {bx0, by1}, {bx1, by1}} {
+		c, found := buf.Get(corner[0], corner[1])
+		if !found || c.Blank() || c.Rune != '+' {
+			t.Errorf("single lassoed selection: corner (%d,%d) = %+v (found %v), want '+'",
+				corner[0], corner[1], c, found)
 		}
+	}
+	if c, _ := buf.Get(pairCorner[0], pairCorner[1]); !c.Blank() {
+		t.Error("the single-selection box still spans the former multi-selection")
 	}
 }
 
@@ -261,7 +282,10 @@ func TestDragSelectRubberBandVisibleDuringDrag(t *testing.T) {
 
 // TestDragSelectMarchingAntsAfterRelease verifies that a drag-select over
 // multiple shapes selects them and arms the marching-ants bounding box after
-// the release (the rubber-band rectangle itself is gone by then).
+// the release (the rubber-band rectangle itself is gone by then) — and that
+// the release event HANDS THE TIMER to Bubble Tea: the v0.4.5 "lasso box is
+// not animated" bug was an armed-but-never-scheduled timer, a pending flag
+// with its command dropped on the release path, which drew the box frozen.
 func TestDragSelectMarchingAntsAfterRelease(t *testing.T) {
 	model.SetASCIIOnly(false)
 	defer model.SetASCIIOnly(false)
@@ -275,9 +299,18 @@ func TestDragSelectMarchingAntsAfterRelease(t *testing.T) {
 	// Marquee over both shapes: world (1,0)-(22,12).
 	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 1, 1)
 	m = sendMouse(t, m, tea.MouseActionMotion, tea.MouseButtonLeft, 22, 13)
-	m = sendMouse(t, m, tea.MouseActionRelease, tea.MouseButtonLeft, 22, 13)
+	next, cmd := m.Update(tea.MouseMsg{
+		Action: tea.MouseActionRelease,
+		Button: tea.MouseButtonLeft,
+		X:      22,
+		Y:      13,
+	})
+	m = next.(*appModel)
 	if ids := m.sel.SelectedIDs(); len(ids) != 2 {
 		t.Fatalf("drag-select selected %d shapes (%v), want 2", len(ids), ids)
+	}
+	if cmd == nil {
+		t.Fatal("the drag-select release did not schedule the marching-ants timer — the box would freeze")
 	}
 	if !m.antsPending {
 		t.Fatal("drag-select did not arm the marching-ants timer")
@@ -303,6 +336,20 @@ func TestDragSelectMarchingAntsAfterRelease(t *testing.T) {
 		t.Fatal("no marching ants after the drag-select release")
 	}
 
+	// The box marches: one tick in, the dash pattern has shifted. A FRESH
+	// buffer per frame — painting into the same one would keep the first
+	// frame's dashes in the gap cells the second frame leaves blank.
+	before := strings.Join(buf.ToLines(), "\n")
+	m, cmd = tickOnce(t, m)
+	if cmd == nil {
+		t.Fatal("the animation tick did not re-arm the next frame")
+	}
+	buf2 := render.NewCellBuffer(140, 22)
+	m.paintMultiSelectionBox(buf2, viewportShifted(m.doc, m.cv.ViewportX, m.cv.ViewportY))
+	if strings.Join(buf2.ToLines(), "\n") == before {
+		t.Error("the drag-select box did not march: the dash pattern is identical a tick apart")
+	}
+
 	// The rubber band itself is gone after the release.
 	rub := render.NewCellBuffer(140, 22)
 	m.paintDragSelectRect(rub)
@@ -325,7 +372,7 @@ func TestMarchingAntsAnimationWiring(t *testing.T) {
 
 	m := selectTwoRects(t)
 	if !m.antsPending {
-		t.Fatal("selecting a second shape did not arm the marching-ants timer")
+		t.Fatal("the lasso of two shapes did not arm the marching-ants timer")
 	}
 
 	before := m.View()
@@ -360,6 +407,6 @@ func TestMarchingAntsAnimationWiring(t *testing.T) {
 	// Re-selecting two shapes arms it again.
 	m3 = selectTwoRects(t)
 	if !m3.antsPending {
-		t.Error("re-selecting two shapes did not restart the marching-ants timer")
+		t.Error("the second lasso did not restart the marching-ants timer")
 	}
 }

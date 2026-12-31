@@ -24,18 +24,20 @@ const pasteOffset = 2
 // geometry, colors and freehand cells instead of whatever a text clipboard
 // could carry. It is deliberately NOT persisted: closing tdraw empties it.
 //
-// The select tool keeps a shape selection and a connector selection mutually
-// exclusive, so a copy made from the UI holds one or the other. The format
-// carries both, so a connector copied together with the shapes it links is
-// pasted re-anchored to those copies (see pasteConnector).
+// A lasso selects the shapes of a drawing and the connectors between them
+// together, so a copy made from the UI usually holds BOTH: the connectors are
+// pasted re-anchored to the copies of the shapes they link (see pasteConnector),
+// which is what makes the pasted diagram the same picture as the original. A
+// copy of a lone connector holds just the connector, and its endpoints keep
+// pointing at the shapes it was drawn between.
 type clipSelection struct {
-	shapes    []model.Shape
-	connector *model.Connector
+	shapes     []model.Shape
+	connectors []model.Connector
 }
 
 // empty reports whether there is nothing to paste.
 func (c *clipSelection) empty() bool {
-	return c == nil || (len(c.shapes) == 0 && c.connector == nil)
+	return c == nil || (len(c.shapes) == 0 && len(c.connectors) == 0)
 }
 
 // objectCount words a shape count for a status line.
@@ -44,6 +46,14 @@ func objectCount(n int) string {
 		return "1 object"
 	}
 	return fmt.Sprintf("%d objects", n)
+}
+
+// connectorCount words a connector count for a status line.
+func connectorCount(n int) string {
+	if n == 1 {
+		return "1 connector"
+	}
+	return fmt.Sprintf("%d connectors", n)
 }
 
 // copySelection snapshots the current selection into the clipboard and returns
@@ -60,21 +70,28 @@ func (m *appModel) copySelection() string {
 			shapes = append(shapes, *s.Clone())
 		}
 	}
-	var conn *model.Connector
-	if len(shapes) == 0 {
-		if c := m.sel.GetConnector(m.doc); c != nil {
-			conn = c.Clone()
+	// The connectors of the selection are copied alongside the shapes: a lasso
+	// grabs a drawing and its links as one selection, and a copy that dropped
+	// the lines would paste a broken diagram.
+	var connectors []model.Connector
+	for _, id := range m.sel.SelectedConnectorIDs() {
+		if c := m.doc.GetConnector(id); c != nil {
+			connectors = append(connectors, *c.Clone())
 		}
 	}
-	if len(shapes) == 0 && conn == nil {
+	if len(shapes) == 0 && len(connectors) == 0 {
 		m.clip = nil
 		return "Clipboard cleared: nothing selected"
 	}
-	m.clip = &clipSelection{shapes: shapes, connector: conn}
-	if conn != nil {
-		return "Copied the selected connector"
+	m.clip = &clipSelection{shapes: shapes, connectors: connectors}
+	switch {
+	case len(shapes) > 0 && len(connectors) > 0:
+		return objectCount(len(shapes)) + " and " + connectorCount(len(connectors)) + " copied"
+	case len(shapes) > 0:
+		return objectCount(len(shapes)) + " copied"
+	default:
+		return connectorCount(len(connectors)) + " copied"
 	}
-	return objectCount(len(shapes)) + " copied"
 }
 
 // pasteSelection adds a copy of the clipboard's contents to the document,
@@ -83,8 +100,11 @@ func (m *appModel) copySelection() string {
 // Shift+U later dissolves that group alone, leaving the sources untouched. The
 // whole paste is one transaction, so one ctrl+Z removes exactly it.
 //
-// It returns the status message and the command to run afterwards (the
-// marching-ants timer, when a multi-member selection appeared).
+// It returns the status message and the command to run afterwards — always nil:
+// the animated bounding box belongs to lasso (marquee) selections alone (see
+// armMarchingAnts), and a paste is not a lasso. Even a copy of a lassoed group
+// pastes as a click-made selection: it keeps the plain highlight, and re-lasso
+// it if its box should march.
 func (m *appModel) pasteSelection() (string, tea.Cmd) {
 	if m.clip.empty() {
 		return "Clipboard is empty", nil
@@ -118,41 +138,43 @@ func (m *appModel) pasteSelection() (string, tea.Cmd) {
 		m.doc.GroupShapes(newIDs)
 	}
 
-	var newConnID string
-	if src := m.clip.connector; src != nil {
-		newConnID = m.pasteConnector(src, remap)
+	var newConnIDs []string
+	for i := range m.clip.connectors {
+		newConnIDs = append(newConnIDs, m.pasteConnector(&m.clip.connectors[i], remap))
 	}
 
 	// Select the paste so it can be dragged immediately, the hand-off every
-	// creation tool performs. Shapes win over the connector: the pasted group is
-	// the object the user just made. A paste that holds only a connector selects
-	// that connector, which is what makes it draggable and editable.
+	// creation tool performs. Shapes win over the connectors: the pasted group is
+	// the object the user just made. The copies of a lassoed set of connectors
+	// join the selection with it, so deleting or reshaping the paste acts on the
+	// whole copy; a paste that holds only connectors selects those.
 	if len(newIDs) > 0 {
-		m.sel.SetSelectedConnector("")
 		m.sel.SetSelectedIDs(newIDs)
+		m.sel.SetSelectedConnectorIDs(newConnIDs)
 		m.tm.SetActive(m.sel.Key(), m.doc)
 	} else {
-		m.sel.SetSelectedConnector(newConnID)
+		m.sel.SetSelectedConnectorIDs(newConnIDs)
 	}
 
 	m.commitTransaction()
 
 	var msg string
 	switch {
-	case len(newIDs) > 0 && newConnID != "":
-		msg = objectCount(len(newIDs)) + " and the connector pasted"
+	case len(newIDs) > 0 && len(newConnIDs) > 0:
+		msg = objectCount(len(newIDs)) + " and " + connectorCount(len(newConnIDs)) + " pasted"
 	case len(newIDs) > 0:
 		msg = objectCount(len(newIDs)) + " pasted"
 	default:
-		msg = "Connector pasted"
+		msg = connectorCount(len(newConnIDs)) + " pasted"
 	}
-	// A multi-member selection gets the marching-ants animation, exactly as a
-	// marquee that selected several shapes does.
-	if len(newIDs) > 1 {
-		m.antsPending = true
-		m.antsOffset = 0
-		return msg, antsTickCmd()
-	}
+	// The pasted selection keeps the plain highlight: the SetSelectedIDs above
+	// dropped the lasso origin (see the lassoed field in internal/tools), so
+	// there is no animated box to arm — a deliberate choice, documented on the
+	// function: only marquee-created selections animate. Any animation chain
+	// the SOURCE selection left running is stopped here rather than waiting
+	// for its next tick: the paste replaced that selection, so there is
+	// nothing left to animate around.
+	m.antsPending = false
 	return msg, nil
 }
 

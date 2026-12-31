@@ -362,7 +362,7 @@ func TestAppCopyPasteConnectorDuplicatesSelectedLine(t *testing.T) {
 	orig := m.doc.Connectors[0]
 
 	m = sendKey(t, m, "ctrl+c")
-	if m.clip == nil || m.clip.connector == nil {
+	if m.clip == nil || len(m.clip.connectors) != 1 {
 		t.Fatalf("clipboard = %+v, want the connector", m.clip)
 	}
 	m = sendKey(t, m, "ctrl+v")
@@ -403,18 +403,13 @@ func TestAppCopyPasteConnectorDuplicatesSelectedLine(t *testing.T) {
 // TestAppPasteReanchorsConnectorToPastedShapes covers the case where a copy
 // holds shapes AND a connector: the pasted line re-anchors to the pasted
 // shapes' connection points and its waypoints follow them.
-//
-// The clipboard is filled directly because the select tool keeps a shape
-// selection and a connector selection mutually exclusive — no key press can
-// currently select both — while the clipboard format and the paste still carry
-// both.
 func TestAppPasteReanchorsConnectorToPastedShapes(t *testing.T) {
 	m := twoBoxConnectorApp(t, newApp(t))
 	orig := m.doc.Connectors[0]
 
 	m.clip = &clipSelection{
-		shapes:    []model.Shape{*m.doc.GetShape(orig.FromShape).Clone(), *m.doc.GetShape(orig.ToShape).Clone()},
-		connector: orig.Clone(),
+		shapes:     []model.Shape{*m.doc.GetShape(orig.FromShape).Clone(), *m.doc.GetShape(orig.ToShape).Clone()},
+		connectors: []model.Connector{*orig.Clone()},
 	}
 	fromX, toX := m.doc.GetShape(orig.FromShape).X, m.doc.GetShape(orig.ToShape).X
 

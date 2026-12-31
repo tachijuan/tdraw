@@ -16,6 +16,15 @@ type EditorState struct {
 	// CreatedByTool is true when the text tool created the shape itself; an
 	// empty shape left by a fresh text box is discarded on exit.
 	CreatedByTool bool
+	// StartedByTool is true when the text tool OPENED the editing session
+	// itself — a click while it is the active tool, whether that click lands on
+	// empty space (a new box) or on an existing shape (which is edited in
+	// place). Ending such a session hands the shape to the select tool: the
+	// click placed text, it did not put the app in a mode the user meant to
+	// stay in. An edit reached the other way — double-clicking a shape while
+	// the select tool is active — leaves it false, and that session keeps the
+	// text tool active, as it always has.
+	StartedByTool bool
 }
 
 // TextTool creates and edits text box shapes (FR-TEXT-01, FR-TEXT-04).
@@ -80,21 +89,28 @@ func (t *TextTool) HandleMouse(evt MouseEvent, doc *model.Document) Tool {
 		return nil
 	}
 
+	// A mouse event only ever reaches the ACTIVE tool, so a click that lands
+	// here was made with the text tool active: the session it opens is the
+	// tool's own gesture, and the app hands the shape over to select when it
+	// ends — on an existing shape just as much as on a box it creates.
 	if s := topShapeAt(doc, evt.X, evt.Y); s != nil {
-		t.Begin(doc, s.ID)
+		t.BeginInPlace(doc, s.ID)
 		return nil
 	}
 	s := model.NewTextBox(evt.X, evt.Y, nil)
 	doc.AddShape(s)
-	t.beginShape(doc, s.ID, true)
+	t.beginShape(doc, s.ID, true, true)
 	return nil
 }
 
 // beginShape marks shapeID as the edit target and parks the caret at its end,
-// finishing any edit already in progress first.
-func (t *TextTool) beginShape(doc *model.Document, shapeID string, createdByTool bool) {
+// finishing any edit already in progress first. created marks a box the tool
+// created itself, which an empty edit then discards; fromTool marks a session
+// the tool opened with its own click, which ends with the hand-off to select
+// (see EditorState.StartedByTool).
+func (t *TextTool) beginShape(doc *model.Document, shapeID string, created, fromTool bool) {
 	t.Stop(doc)
-	t.state = EditorState{ShapeID: shapeID, CreatedByTool: createdByTool, Editing: true}
+	t.state = EditorState{ShapeID: shapeID, CreatedByTool: created, StartedByTool: fromTool, Editing: true}
 	t.placeCaretAtEnd(doc)
 }
 
@@ -137,10 +153,28 @@ func (t *TextTool) HandleKey(key string, doc *model.Document) Tool {
 	return nil
 }
 
-// Begin starts editing the shape with the given ID, placing the caret at its
-// end. It reports whether the shape was found. Any shape can be edited: a
-// shape with no content starts with a single empty line.
+// Begin starts editing the shape with the given ID from OUTSIDE the text tool —
+// double-clicking it while the select tool is active — placing the caret at its
+// end. It reports whether the shape was found. Any shape can be edited: a shape
+// with no content starts with a single empty line. The session belongs to the
+// select tool's double-click, so ending it leaves the text tool active.
 func (t *TextTool) Begin(doc *model.Document, shapeID string) bool {
+	return t.beginExisting(doc, shapeID, false)
+}
+
+// BeginInPlace starts editing an existing shape from a click made with the text
+// tool itself active. The edit is identical to Begin's, but the session is the
+// tool's own gesture, so ending it hands the shape to the select tool (see
+// EditorState.StartedByTool) instead of leaving the app in text mode.
+func (t *TextTool) BeginInPlace(doc *model.Document, shapeID string) bool {
+	return t.beginExisting(doc, shapeID, true)
+}
+
+// beginExisting starts editing an existing shape, placing the caret at its end.
+// An edit already running on the same shape is kept as it is: re-clicking the
+// shape being edited does not restart it. A click made with the text tool
+// active still claims a running session on that shape as its own.
+func (t *TextTool) beginExisting(doc *model.Document, shapeID string, fromTool bool) bool {
 	s := doc.GetShape(shapeID)
 	if s == nil {
 		return false
@@ -149,9 +183,12 @@ func (t *TextTool) Begin(doc *model.Document, shapeID string) bool {
 		s.Content = []string{""}
 	}
 	if t.state.Editing && t.state.ShapeID == shapeID {
+		if fromTool {
+			t.state.StartedByTool = true
+		}
 		return true
 	}
-	t.beginShape(doc, shapeID, false)
+	t.beginShape(doc, shapeID, false, fromTool)
 	return true
 }
 
@@ -160,12 +197,12 @@ func (t *TextTool) Begin(doc *model.Document, shapeID string) bool {
 // or "" when nothing could be edited.
 func (t *TextTool) BeginAt(doc *model.Document, x, y int) string {
 	if s := topShapeAt(doc, x, y); s != nil {
-		t.Begin(doc, s.ID)
+		t.BeginInPlace(doc, s.ID)
 		return s.ID
 	}
 	s := model.NewTextBox(x, y, nil)
 	doc.AddShape(s)
-	t.beginShape(doc, s.ID, true)
+	t.beginShape(doc, s.ID, true, true)
 	return s.ID
 }
 

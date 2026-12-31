@@ -122,6 +122,76 @@ func TestAppTextEmptyBoxCreationReturnsToSelect(t *testing.T) {
 	}
 }
 
+// TestAppTextToolClickOnShapeReturnsToSelectAfterEdit is the user's failing
+// flow: the text tool is active and the click lands on a shape that already
+// exists — the way a label is added to a box that is already on the canvas — so
+// no new box is created. The edit that follows is still the tool's own gesture,
+// and finishing it hands the shape to the select tool instead of leaving the app
+// stuck in text mode. The hand-off keys on how the session was OPENED, not on
+// whether the tool created the shape.
+func TestAppTextToolClickOnShapeReturnsToSelectAfterEdit(t *testing.T) {
+	m := newApp(t)
+	box := model.NewShape(model.ShapeRect, 2, 2, 10, 7)
+	m.doc.AddShape(box)
+
+	m = sendKey(t, m, "t")
+	// A single click inside the existing box, with the text tool active: it
+	// edits that box in place. Screen (6,5) is world (6,4).
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 6, 5)
+	if !m.text.Editing() {
+		t.Fatal("clicking a shape with the text tool did not start editing")
+	}
+	if st := m.text.State(); !st.StartedByTool {
+		t.Error("the edit the text tool opened is not marked as the tool's own")
+	}
+	m = typeRunes(t, m, "hi")
+	m = sendSpecial(t, m, tea.KeyEsc)
+
+	if m.text.Editing() {
+		t.Fatal("escape did not stop editing")
+	}
+	if a := m.tm.Active(); a == nil || a.Key() != m.sel.Key() {
+		t.Errorf("active tool after the edit = %v, want the select tool", a)
+	}
+	s := m.doc.GetShape(m.sel.SelectedID())
+	if s == nil || s.ID != box.ID {
+		t.Fatalf("selected %v, want the edited box %q", m.sel.SelectedID(), box.ID)
+	}
+	if len(s.Content) == 0 || s.Content[0] != "hi" {
+		t.Errorf("box content = %v, want the typed text", s.Content)
+	}
+}
+
+// TestAppTextToolClickOnShapeThenNewBoxReturnsToSelect covers the same gesture
+// continuing onto empty canvas: a session that moves from an existing shape to a
+// box the tool creates still ends in select mode, with the new box selected.
+func TestAppTextToolClickOnShapeThenNewBoxReturnsToSelect(t *testing.T) {
+	m := newApp(t)
+	box := model.NewShape(model.ShapeRect, 2, 2, 10, 7)
+	m.doc.AddShape(box)
+
+	m = sendKey(t, m, "t")
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 6, 5)
+	m = typeRunes(t, m, "hi")
+	// Clicking empty canvas starts a new box; the first edit is committed as-is.
+	m = sendMouse(t, m, tea.MouseActionPress, tea.MouseButtonLeft, 40, 5)
+	if got := m.text.Shape(m.doc); got == nil || got.ID == box.ID {
+		t.Fatalf("editing %v, want a new box", got)
+	}
+	m = typeRunes(t, m, "yo")
+	m = sendSpecial(t, m, tea.KeyEsc)
+
+	if a := m.tm.Active(); a == nil || a.Key() != m.sel.Key() {
+		t.Errorf("active tool after the edit = %v, want the select tool", a)
+	}
+	if len(m.doc.Shapes) != 2 {
+		t.Fatalf("got %d shapes, want the original box and the new one", len(m.doc.Shapes))
+	}
+	if s := m.doc.GetShape(m.sel.SelectedID()); s == nil || s.ID == box.ID {
+		t.Errorf("selected %v, want the new box", m.sel.SelectedID())
+	}
+}
+
 // TestAppTextDoubleClickEditKeepsTextTool verifies the edit flow is untouched:
 // double-clicking an existing shape edits it with the text tool, and finishing
 // the edit leaves the text tool active, exactly as it always has.
