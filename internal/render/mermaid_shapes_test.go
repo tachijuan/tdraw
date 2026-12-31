@@ -80,17 +80,22 @@ func TestCylinderHasCapsAndStraightSides(t *testing.T) {
 		return -1
 	}
 
-	// The cylinder is one shape: a rounded cap, straight sides and a rounded
-	// cap, with the caps spanning the full width so their ends sit directly on
-	// the side columns — no inner box row colliding with the caps.
+	// The cylinder is one shape: a rounded cap, a rim band (the front arc of
+	// the drum's top ellipse — what makes it read as a cylinder rather than a
+	// rounded box), straight sides, and a rounded cap. The caps span the full
+	// width so their ends sit directly on the side columns.
 	if first := runeIndex(lines[0], "╭"); first != 0 {
 		t.Errorf("top cap does not start at column 0 (col %d):\n%s", first, strings.Join(lines, "\n"))
 	}
 	if last := runeLastIndex(lines[0], "╮"); last != 13 {
 		t.Errorf("top cap does not end at column 13 (col %d):\n%s", last, strings.Join(lines, "\n"))
 	}
-	// The middle rows are the straight sides of the cylinder.
-	for row := 1; row <= 5; row++ {
+	// Row 1 is the rim band: tees at both ends meeting the side columns.
+	if runeIndex(lines[1], "├") != 0 || runeLastIndex(lines[1], "┤") != 13 {
+		t.Errorf("row 1 is not the rim band: %q", lines[1])
+	}
+	// The remaining middle rows are the straight sides of the cylinder.
+	for row := 2; row <= 5; row++ {
 		if runeIndex(lines[row], "│") != 0 || runeLastIndex(lines[row], "│") != 13 {
 			t.Errorf("row %d is not a straight side: %q", row, lines[row])
 		}

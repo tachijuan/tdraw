@@ -54,7 +54,7 @@ func (r *Renderer) renderAdvancedShape(buf *CellBuffer, shape *model.Shape, fg s
 		if w < 4 || h < 2 {
 			return false
 		}
-		renderCylinderOutline(x0, y0, w, h, bc, put)
+		renderCylinderOutline(x0, y0, w, h, bc, shape.BorderStyle, put)
 		return true
 	case model.ShapeHexagon:
 		if w < 4 || h < 3 {
@@ -125,19 +125,23 @@ func renderSubroutineOutline(x0, y0, w, h int, bc [6]rune, put func(int, int, ru
 	}
 }
 
-// renderCylinderOutline draws a database: a rounded cap, straight sides and a
-// rounded cap, one shape and no more:
+// renderCylinderOutline draws a database drum: a rounded cap, a rim band, and
+// straight sides over a rounded cap:
 //
 //	╭──────────╮
+//	├──────────┤
 //	│          │
 //	╰──────────╯
 //
-// The caps are always rounded — that is what makes the shape read as a
-// cylinder — and span the full width of the bounding box so the cap ends sit
-// directly on the side columns. The sides follow the shape's border style. A
-// connector attaching to the top or bottom cap merges a clean tee into it;
-// there is no inner box row left to collide with.
-func renderCylinderOutline(x0, y0, w, h int, bc [6]rune, put func(int, int, rune)) {
+// The caps are always rounded and span the full width of the bounding box so
+// the cap ends sit directly on the side columns. The rim band on the row
+// below the top cap is what makes the shape read as a cylinder rather than a
+// rounded rectangle — it stands for the front arc of the drum's top ellipse.
+// Shapes too short for a side row (h < 4) keep the plain rounded box. The
+// sides and the band follow the shape's border style. A connector attaching
+// to the top or bottom cap merges a clean tee into it; the band row sits
+// clear of the cap columns' tees.
+func renderCylinderOutline(x0, y0, w, h int, bc [6]rune, style model.BorderStyle, put func(int, int, rune)) {
 	cap := model.BorderChars(model.BorderRounded)
 	vert := bc[5]
 
@@ -158,7 +162,32 @@ func renderCylinderOutline(x0, y0, w, h int, bc [6]rune, put func(int, int, rune
 		put(x0, y, vert)
 		put(x0+w-1, y, vert)
 	}
+	if h >= 4 {
+		tee := cylinderBandGlyphs(style)
+		put(x0, y0+1, tee[0])
+		put(x0+w-1, y0+1, tee[1])
+		for x := x0 + 1; x < x0+w-1; x++ {
+			put(x, y0+1, cap[4])
+		}
+	}
 	capRow(y0+h-1, cap[2], cap[3])
+}
+
+// cylinderBandGlyphs returns the two tee glyphs where the drum's rim band
+// meets its side columns, for the given border style. In pure-ASCII mode the
+// band is drawn with '+' at both ends.
+func cylinderBandGlyphs(style model.BorderStyle) [2]rune {
+	if model.ASCIIOnly() {
+		return [2]rune{'+', '+'}
+	}
+	switch style {
+	case model.BorderDouble:
+		return [2]rune{'╠', '╣'}
+	case model.BorderHeavy:
+		return [2]rune{'┣', '┫'}
+	default:
+		return [2]rune{'├', '┤'}
+	}
 }
 
 // renderRectEdge draws one horizontal edge of a box from x to x+w-1, with the
