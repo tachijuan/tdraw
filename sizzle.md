@@ -135,6 +135,35 @@ flowchart TB
 
 ---
 
+<!-- tpres transition=wipe dur=300 notes=Real headless export — tdraw --export examples/sequence.mmd, byte for byte. -->
+## Sequence, too.
+
+```
+╭─────────────╮                   ┌─────────────┐                   ┌─────────────┐
+│             │                   │             │                   │             │
+│    User     │                   │   Web App   │                   │ Billing API │
+│             │                   │             │                   │             │
+╰─────────────╯                   └─────────────┘                   └─────────────┘
+       │                                 │                                 │
+
+       │                                 │                                 │
+       ────────── Confirm order ─────────▶
+       │                                 │                                 │
+                                         ────────── POST /charges ─────────▶
+       │                                 │                                 │
+                                         ◀ ─ ─ ─ ─ ─  201 Paid ─ ─ ─ ─ ─ ─ ─
+       │                                 │                                 │
+       ◀ ─ ─ ─ ─  Receipt ready  ─ ─ ─ ─ ─
+       │                                 │                                 │
+
+       │                                 │                                 │
+```
+
+<!-- tpres anim=slide-in dur=300 -->
+`tdraw --export examples/sequence.mmd` — lifelines, dashed returns, labels on the arrows. One command, no TUI.
+
+---
+
 <!-- tpres transition=wipe dur=300 -->
 ## Every shape is an object.
 
@@ -153,18 +182,61 @@ figlet banners list every system font — pick one, it regenerates
 <!-- tpres anim=fade-in dur=400 delay=900 -->
 **Press s beside any shape — the inspector opens next to it, Monodraw-style.**
 
+<!-- tpres anim=fade-in dur=500 delay=1300 -->
+```
+ ┌─────────────────────┐  ╭──────────────────────────────────────────────────────────╮
+ │                     │  │  Inspector — rect shape 23x8 at (8,5)                    │
+ │                     │  │ ─────────────────────────────────────────────────────────│
+ │         API         │  │ ▸ fill            " "                                    │
+ │                     │  │   border          single                                 │
+ │                     │  │   fg colour       default                                │
+ │                     │  │   bg colour       default                                │
+ └─────────────────────◆  │   shadow          off                                    │
+                          │   align           center                                 │
+                          │  connection points (connector tool attaches here)        │
+                          │     top           1                                      │
+                          │     right         1                                      │
+                          │     bottom        1                                      │
+                          │     left          1                                      │
+                          │  ↑↓ row · pgup/pgdn page · ←→ adjust · enter pick/close  │
+                          │  m move panel · esc close                                │
+                          ╰──────────────────────────────────────────────────────────╯
+```
+
 ---
 
 <!-- tpres transition=morph dur=500 -->
 ## Connectors.
 
-<!-- tpres id=hero anim=fade-in dur=400 x=10 y=20 w=60 -->
+<!-- tpres id=hero anim=fade-in dur=400 x=10 y=75 w=60 -->
 **Grab anything. Move everything.**
 
 <!-- tpres anim=slide-in dur=300 delay=300 -->
 - drag ANY CORNER of a selected connector — router-computed bends become waypoints on grab
 - double-click the bare line to add a waypoint; every drag is one undo step
 - orthogonal and staircase routing, pathfinding around obstacles
+
+<!-- tpres anim=fade-in dur=400 delay=700 -->
+```
+    ┌───────────────┐
+    │               │
+    │               │
+    │               │o─────────────────────+
+    │               │                      │
+    │               │                      │
+    └───────────────┘                      │
+                                           │
+                                           │
+                                           │
+                                           │┌───────────────┐
+                                           ││               │
+                                           ││               │
+                                           +o               │
+                                            │               │
+                                            │               │
+                                            └───────────────┘
+ Select* | ext | 43,7 | shapes:2 | conn 1 waypoints |
+```
 
 ---
 
@@ -181,23 +253,109 @@ figlet banners list every system font — pick one, it regenerates
 
 ---
 
+<!-- tpres transition=slide-left dur=350 notes=Two real frames, one 150 ms tick apart. The dashes crawl. -->
+## Watch it march.
+
+```
+   +──  ──  ──  ──  ──  ──  ──  ──  ──  ──  ──  ─+
+   │┌───────────────┐                            │
+   ││               │                            │
+    │               │
+    │               │o─────────+
+   ││               │          │                 │
+   ││               │          │                 │
+    └───────────────◆          │
+                               │
+   │                           │┌───────────────┐│
+   │                           ││               ││
+                               ││               │
+                               +o               │
+   │                            │               ││
+   │                            │               ││
+                                └───────────────┘
+   +──  ──  ──  ──  ──  ──  ──  ──  ──  ──  ──  ─+
+ Select* | ext | 52,22 | shapes:2 | sel rect @(4,4) 17x7 |
+```
+
+<!-- tpres anim=fade-in dur=300 delay=700 -->
+```
+   +─  ──  ──  ──  ──  ──  ──  ──  ──  ──  ──  ──+
+   │┌───────────────┐                            │
+    │               │
+    │               │
+   ││               │o─────────+                 │
+   ││               │          │                 │
+    │               │          │
+    └───────────────◆          │
+   │                           │                 │
+   │                           │┌───────────────┐│
+                               ││               │
+                               ││               │
+   │                           +o               ││
+   │                            │               ││
+                                │               │
+                                └───────────────┘
+   +─  ──  ──  ──  ──  ──  ──  ──  ──  ──  ──  ──+
+ Select* | ext | 52,22 | shapes:2 | sel rect @(4,4) 17x7 |
+```
+
+---
+
 <!-- tpres transition=tte:matrix dur=800 -->
 ## Banners. 160+ system fonts.
 
+<!-- tpres anim=fade-in dur=400 -->
 ```
-                                              
-  _|_|      _|_|_|    _|_|_|  _|_|_|  _|_|_|  
-_|    _|  _|        _|          _|      _|    
-_|_|_|_|    _|_|    _|          _|      _|    
-_|    _|        _|  _|          _|      _|    
-_|    _|  _|_|_|      _|_|_|  _|_|_|  _|_|_|  
-                                              
-                                              
+   · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · ··
+    ########### ########    #########        #      #         #
+   ·     #      #       #   #        #      # #     #    #    # ·
+         #      #        #  #        #     #   #    #    #    #
+   ·     #      #        #  #########     #     #   #  #   #  # ·
+         #      #        #  #       #    #       #  ##       ##
+   ·     #      #       #   #        #  ########### #         # ·
+         #      ########    #         #          #  #         #█
+   · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · ··
+Figlet font: Big (type text, Enter to generate)
 ```
 
 - press g — type with a live preview; Enter stamps the banner
 - Tab cycles fonts — five built-ins plus every system .flf (218 on this machine)
 - pure-Go font parser — real kerning, real smushing, matches figlet(1)
+
+---
+
+<!-- tpres transition=wipe dur=300 notes=Builtin Big above, system .flf below — Tab reaches every one of them. -->
+## Tab. Tab. Tab.
+
+**Built-in — `Big`:**
+
+```
+    ########### ########    #########        #      #         #
+         #      #       #   #        #      # #     #    #    #
+         #      #        #  #        #     #   #    #    #    #
+         #      #        #  #########     #     #   #  #   #  #
+         #      #        #  #       #    #       #  ##       ##
+         #      #       #   #        #  ########### #         #
+         #      ########    #         #          #  #         ◆
+Generated "TDRAW" banner (font: Big)
+```
+
+**Homebrew — `poison`, one of 218 system fonts:**
+
+```
+    @@@@@@@  @@@@@@@   @@@@@@@    @@@@@@   @@@  @@@  @@@
+    @@@@@@@  @@@@@@@@  @@@@@@@@  @@@@@@@@  @@@  @@@  @@@
+      @@!    @@!  @@@  @@!  @@@  @@!  @@@  @@!  @@!  @@!
+      !@!    !@!  @!@  !@!  @!@  !@!  @!@  !@!  !@!  !@!
+      @!!    @!@  !@!  @!@!!@!   @!@!@!@!  @!!  !!@  @!@
+      !!!    !@!  !!!  !!@!@!    !!!@!!!!  !@!  !!!  !@!
+      !!:    !!:  !!!  !!: :!!   !!:  !!!  !!:  !!:  !!:
+      :!:    :!:  !:!  :!:  !:!  :!:  !:!  :!:  :!:  :!:
+       ::     :::: ::  ::   :::  ::   :::   :::: :: :::
+       :     :: :  :    :   : :   :   : :    :: :  : :
+                                                       ◆
+Generated "TDRAW" banner (font: poison)
+```
 
 ---
 
@@ -209,6 +367,22 @@ A dim offset copy that follows the shape's silhouette — painted over whatever 
 
 <!-- tpres anim=fade-in dur=500 delay=600 -->
 Toggle with h. Depth, in 32 columns.
+
+<!-- tpres anim=fade-in dur=500 delay=1000 -->
+```
+         ┌───────────────────────────┐
+         │▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓│┐
+         │▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓││
+         │▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓││
+ ┌───────│▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓││
+ │███████│▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓││
+ │███████│▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓││
+ │███████└───────────────────────────◆│
+ │████████└───────────────────────────┘
+ │███████████████████████████│
+ │███████████████████████████│
+ └───────────────────────────┘
+```
 
 ---
 
