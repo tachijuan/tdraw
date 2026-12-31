@@ -1,38 +1,72 @@
 # tdraw — ASCII Drawing TUI
 
-**Version 0.1.0**
+**Version 0.4.1**
 
 A terminal-based ASCII drawing application inspired by [Monodraw](https://monodraw.helftone.com), built in Go with Bubble Tea. Shapes are real objects that can be moved, resized, and grouped, with connectors that automatically follow them — like Visio, in ASCII.
 
 ## Features
 
-### Drawing Tools (11 total)
+### Drawing Tools (15 total)
 - **Select** (`v`) - Select, move, resize, and manipulate shapes and connectors
 - **Rectangle** (`r`) - Draw rectangles with borders, fills, and colors
 - **Text** (`t`) - Add and edit text boxes
-- **Pencil** (`p`) - Freehand drawing
+- **Pencil** (`p`) - Freehand drawing; lasso strokes to turn them into drawing objects
 - **Eraser** (`e`) - Erase freehand drawings
 - **Fill** (`f`) - Flood-fill regions or fill shape interiors
 - **Connector** (`c`) - Connect shapes with orthogonal or staircase routing
-- **Diamond** (`w`), **Circle** (`o`), **Parallelogram** (`l`) - Drag to create
+- **Diamond** (`w`), **Circle** (`o`), **Parallelogram** (`l`), **Subroutine** (`u`),
+  **Cylinder** (`k`), **Hexagon** (`x`), **Trapezoid** (`z`) - Drag to create
 - **Figlet** (`g`) - Generate ASCII art banners with live preview
+
+Every creation tool returns to the select tool when its gesture completes, so
+the next action is always a selection action. Tool bar items at the top of the
+screen are clickable — click a label to activate that tool (including on
+wrapped tool bars on narrow terminals).
 
 ### Shapes as Objects
 - Multiple border styles (single, double, rounded, ASCII, heavy)
 - Foreground/background colors and fill characters
-- Drop shadows
-- Four default connection points per shape
+- Drop shadows — a dim offset copy that follows the shape's silhouette and
+  paints over shapes beneath it in stacking order (toggle with `h` or in the
+  object inspector)
+- Four default connection points per shape (see Connection points below)
 - Stacking order (bring to front / send to back with `[` / `]`)
-- Groups for unified movement (`Shift+G` / `Shift+U`)
+- Groups for unified movement (`Shift+G` / `Shift+U`); moving a lassoed group
+  carries its connectors and labels along
 - Resize by dragging the corner handle (`◆`, or `+` in ASCII mode)
+- Pencil strokes become objects when lassoed (see Freehand Tools)
 
 ### Connectors
 - Orthogonal and staircase routing with automatic pathfinding around obstacles
 - Arrow heads (start and/or end) and line styles (solid, dashed, dotted)
-- Connectors follow their shapes when moved
+- Connectors follow their shapes when moved, including mermaid-imported
+  diagrams with pre-computed routes
 - In select mode: click a line to select it, drag endpoints (`o`) to
-  re-attach, drag the line to re-route through a corner (waypoints marked
-  `+`, persisted in saved files)
+  re-attach, or **drag any corner to reshape the route**. Every corner of a
+  selected connector is a grabbable handle (marked `+`): stored waypoints
+  move directly, and router-computed bends are captured as waypoints on
+  grab — so even auto-routed connectors can be reshaped by hand. Double-click
+  the bare line to add a waypoint. Each drag is one undo step, and moved
+  corners persist in saved files.
+
+### Object Inspector
+
+With a shape (or connector) selected, press `s` to open the object
+inspector — a Monodraw-style panel placed beside the inspected object so it
+doesn't cover it. Click a row to move the cursor to it, `↑`/`↓` to navigate,
+`←`/`→` to adjust, Enter on a row the panel doesn't act on to close, `m` for
+move mode (or drag the title row) to reposition the panel, and a click
+outside to dismiss. Every adjustment is a single undo step.
+
+The shape panel edits: **fill character**, **border style**, **foreground /
+background colour**, **shadow**, **text alignment**, and the **per-side
+connection point counts** (see Connection points). For figlet banners it also
+lists the **available figlet fonts** — picking one regenerates the banner
+from its source text and resizes the shape to fit.
+
+The connector panel edits: **line style**, **arrow start / end**, **router**
+(orthogonal ↔ staircase), the inline **label** (Enter starts typing; Esc
+confirms), and a **delete** row.
 
 ### Connector labels
 
@@ -86,6 +120,35 @@ default side-centre points can be removed this way too; they come back by
 resetting the side's count in the object inspector. Ad-hoc points are part of
 the shape and persist in `.tdraw` saves.
 
+### Mermaid Import
+
+tdraw imports [mermaid](https://mermaid.js.org) diagrams as editable shape
+and connector objects:
+
+- Press `i` to open the Import Mermaid dialog (a multi-line source editor),
+  or pass a `.mmd` / `.mermaid` file on the command line
+- Supported diagram types: **flowchart** (TD/TB/LR/RL and friends, including
+  the `[[subroutine]]`, `{{hexagon}}`, `((circle))`, `[/parallelogram/]`
+  node shapes), **sequence**, and **architecture** diagrams
+- Layout follows mermaid's own algorithms (layered ranking, port spreading,
+  orthogonal track routing), and imported connectors keep their computed
+  routes verbatim — but they remain fully editable objects afterwards
+- After importing, the document is untitled: `Ctrl+S` prompts for a save-as
+  name pre-filled from the source's base name (`diagram.mmd` →
+  `diagram.tdraw`), so the mermaid source is never overwritten. The status
+  bar shows the import source until you save.
+
+### Export Without the TUI
+
+```
+tdraw --export <file>     render a .tdraw or .mmd file to plain text and exit
+tdraw --export --ascii    flatten the export to pure ASCII (no unicode glyphs)
+tdraw --export mywork.tdraw -o mywork.txt
+```
+
+The command-line export uses the same rendering pipeline as the in-app
+`Ctrl+E` export, so output matches byte-for-byte.
+
 ### Text Editing
 - Double-click any shape to type text inside it, with a visible block cursor
 - Text is centered dynamically while you type (left/center/right via `Ctrl+L`)
@@ -113,14 +176,24 @@ the shape and persist in `.tdraw` saves.
 ## Usage
 
 ```
-usage: tdraw [file.tdraw]
+usage:
+  tdraw [file]           start with a new or existing drawing
+  tdraw --export <file>  render <file> to plain text and exit, without
+                         starting the TUI (.tdraw and .mmd files)
+  tdraw --ascii          flatten the drawing to pure ASCII (companion of
+                         --export; also sets the drawing mode in the TUI)
+  tdraw -o <path>        with --export: write the export to <path>
+  tdraw --help, -h       show usage
+  tdraw --version, -v    print version and exit
 ```
 
 - `tdraw` — start with a new, empty drawing
 - `tdraw mywork.tdraw` — load that file on startup; `Ctrl+S` saves back to it
+- `tdraw diagram.mmd` — import a mermaid diagram (the document starts
+  untitled; `Ctrl+S` prompts for a new name, the `.mmd` stays untouched)
 - If the given file does not exist (or can't be read), tdraw asks whether to
   create a new file with that name
-- `tdraw --help` — print usage
+- See [Export Without the TUI](#export-without-the-tui) for headless use
 
 ## Building
 
@@ -200,11 +273,21 @@ go test ./...
 ### Figlet Tool
 1. Press `g`, click where the banner goes — a dashed placeholder appears
 2. Type; the banner previews live and re-renders on `Tab` (font cycle)
-3. `Enter` places it, `Esc` cancels; double-click it later to re-edit
+3. `Enter` places it and returns to the select tool, `Esc` cancels;
+   double-click it later to re-edit its text
 
 The composer is an ordinary text field: the arrow keys and `Home`/`End` move
 the caret, `Backspace`/`Del` cut at it, and pasted or quickly typed text is
 inserted whole, so a banner's spaces can be edited like any other character.
+
+**Fonts.** tdraw ships five built-in fonts (Standard, Small, Big, Shadow,
+Banner3) and also discovers the fonts installed on your system: homebrew's
+figlet (`/opt/homebrew/share/figlet`), `/usr/local/share/figlet`,
+`/usr/share/figlet`, or whatever `$FIGLET_FONTDIR` points at. `.flf` font
+files are parsed in pure Go (no figlet binary needed) with real kerning and
+smushing — output matches the `figlet` tool closely. Cycle fonts with `Tab`
+in the composer, or pick one from the object inspector for an existing
+banner (the font list pages with `PgUp`/`PgDn`).
 
 ## Architecture
 
@@ -215,12 +298,13 @@ tdraw/
 │   ├── model/           # Core data types (shapes, connectors, documents)
 │   ├── canvas/          # Cell grid and viewport
 │   ├── render/          # ASCII rendering engine
-│   ├── tools/           # All 11 drawing tools
+│   ├── tools/           # All 15 drawing tools
 │   ├── connector/       # Pathfinding algorithms
+│   ├── mermaid/         # Mermaid parser and layout engine
 │   ├── textrender/      # Text layout and alignment
 │   ├── fileio/          # Save/load/export (.tdraw JSON, plain text)
 │   ├── history/         # Snapshot-based undo/redo
-│   └── figlet/          # FIGlet banner generation
+│   └── figlet/          # FIGlet banner generation (+ system font loading)
 └── docs/
     ├── PLAN.md          # Milestone tracker
     └── REQUIREMENTS.md  # Feature requirements
