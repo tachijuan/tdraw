@@ -1,8 +1,12 @@
 # tdraw — ASCII Drawing TUI
 
-**Version 0.4.1**
+**Version 0.4.5**
+
+[![tdraw sizzle reel](sizzle.gif)](sizzle.md)
 
 A terminal-based ASCII drawing application inspired by [Monodraw](https://monodraw.helftone.com), built in Go with Bubble Tea. Shapes are real objects that can be moved, resized, and grouped, with connectors that automatically follow them — like Visio, in ASCII.
+
+See the [sizzle reel](sizzle.md) (`tpres present sizzle.md`) for a guided tour of the features below.
 
 ## Features
 
